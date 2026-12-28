@@ -63,6 +63,7 @@ final class CrawlEngine: NSObject {
     private struct Candidate {
         let url: URL
         let depth: Int
+        var retries: Int = 0
     }
 
     private struct SiteSnapshot {
@@ -78,6 +79,8 @@ final class CrawlEngine: NSObject {
         let depth: Int
         let url: URL
         var tempFile: URL?
+        let userAgent: String
+        let retries: Int
     }
 
     private struct PrepOutcome {
@@ -103,6 +106,7 @@ final class CrawlEngine: NSObject {
         var seen: Set<String> = []
         var prepared = false
         var active = 0
+        var retryWaiting = 0
         var indexed = 0
         var skipped = 0
         var failed = 0
@@ -156,6 +160,7 @@ final class CrawlEngine: NSObject {
     private var rrIndex = 0
     private var lastScheduleAt: Date?
     private var pumpScheduled = false
+    private var retryPending = 0
 
     // Flag that any thread can read (prep task and stop()).
     private let haltLock = NSLock()
@@ -309,7 +314,11 @@ final class CrawlEngine: NSObject {
             url: robotsURL,
             userAgent: userAgents.next(),
             settings: settings,
-            resolver: resolver
+            resolver: resolver,
+            retryLabel: "robots.txt",
+            onRetry: { message in
+                outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: message))
+            }
         )
         if Task.isCancelled || isHalted { return outcome }
         switch robotsResult {
@@ -343,7 +352,11 @@ final class CrawlEngine: NSObject {
             url: sitemapURL,
             userAgent: userAgents.next(),
             settings: settings,
-            resolver: resolver
+            resolver: resolver,
+            retryLabel: "sitemap.xml",
+            onRetry: { message in
+                outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: message))
+            }
         )
         if Task.isCancelled || isHalted { return outcome }
         switch sitemapResult {
@@ -363,7 +376,11 @@ final class CrawlEngine: NSObject {
                             url: childURL,
                             userAgent: userAgents.next(),
                             settings: settings,
-                            resolver: resolver
+                            resolver: resolver,
+                            retryLabel: "child sitemap",
+                            onRetry: { message in
+                                outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: message))
+                            }
                         )
                         if case .success(let childData, _, _, let childCharset) = childResult {
                             let childText = HTMLTextExtractor.decode(data: childData, charset: childCharset)
@@ -476,6 +493,24 @@ final class CrawlEngine: NSObject {
         }
     }
 
+    /// Puts a page that got HTTP 429 or 503 back in the download queue after
+    /// the wait. It does not count as a new page for the page cap.
+    private func scheduleRetry(siteIndex: Int, candidate: Candidate, userAgent: String, after delay: TimeInterval) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(0.01, delay)) { [weak self] in
+            guard let self else { return }
+            self.delegateQueue.addOperation { [weak self] in
+                guard let self else { return }
+                self.retryPending = max(0, self.retryPending - 1)
+                if siteIndex < self.sites.count {
+                    self.sites[siteIndex].retryWaiting = max(0, self.sites[siteIndex].retryWaiting - 1)
+                }
+                guard self.running, !self.stopped, siteIndex < self.sites.count else { return }
+                self.startDownload(siteIndex: siteIndex, candidate: candidate, userAgent: userAgent, countAsNew: false)
+                self.pump()
+            }
+        }
+    }
+
     /// Picks the next candidate in round-robin order across seeds. Applies the
     /// user agent, robots.txt and the "already indexed" rule. Keeps looking
     /// until a candidate can be scheduled or every queue is empty.
@@ -569,7 +604,7 @@ final class CrawlEngine: NSObject {
         pump()
     }
 
-    private func startDownload(siteIndex: Int, candidate: Candidate, userAgent: String) {
+    private func startDownload(siteIndex: Int, candidate: Candidate, userAgent: String, countAsNew: Bool = true) {
         guard let session else { return }
         let site = sites[siteIndex]
         var request = URLRequest(url: candidate.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
@@ -579,8 +614,10 @@ final class CrawlEngine: NSObject {
         request.setValue("en-US,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let task = session.downloadTask(with: request)
-        taskInfos[task.taskIdentifier] = TaskInfo(seedIndex: siteIndex, depth: candidate.depth, url: candidate.url, tempFile: nil)
-        progress.started += 1
+        taskInfos[task.taskIdentifier] = TaskInfo(seedIndex: siteIndex, depth: candidate.depth, url: candidate.url, tempFile: nil, userAgent: userAgent, retries: candidate.retries)
+        if countAsNew {
+            progress.started += 1
+        }
         progress.active += 1
         site.active += 1
         task.resume()
@@ -590,11 +627,11 @@ final class CrawlEngine: NSObject {
 
     private func maybeFinish() {
         guard running, !stopped else { return }
-        if progress.started >= progress.cap && progress.active == 0 && dnsInFlight == 0 {
+        if progress.started >= progress.cap && progress.active == 0 && dnsInFlight == 0 && retryPending == 0 {
             finish(summary: summaryText(capReached: true), kind: .done)
             return
         }
-        if progress.active == 0 && dnsInFlight == 0 && preparing == 0 && !hasFrontier() {
+        if progress.active == 0 && dnsInFlight == 0 && preparing == 0 && retryPending == 0 && !hasFrontier() {
             finish(summary: summaryText(capReached: false), kind: .done)
         }
     }
@@ -682,6 +719,8 @@ final class CrawlEngine: NSObject {
                 state = "Preparing…"
             } else if site.active > 0 {
                 state = "Fetching \(site.active)"
+            } else if site.retryWaiting > 0 {
+                state = "Waiting to retry"
             } else if site.frontier.isEmpty {
                 state = "Done"
             } else {
@@ -771,6 +810,21 @@ extension CrawlEngine: URLSessionDownloadDelegate {
 
         let statusCode = http.statusCode
         guard (200..<300).contains(statusCode) else {
+            if RetryPolicy.isRetryable(status: statusCode), info.retries < RetryPolicy.maximumRetries {
+                let retryNumber = info.retries + 1
+                let wait = RetryPolicy.delay(forRetry: retryNumber, response: http)
+                site.retryWaiting += 1
+                retryPending += 1
+                log(.warning, site: site.hostKey, "\(urlText) — HTTP \(statusCode), trying again in \(Int(wait)) s (retry \(retryNumber) of \(RetryPolicy.maximumRetries))")
+                scheduleRetry(
+                    siteIndex: info.seedIndex,
+                    candidate: Candidate(url: info.url, depth: info.depth, retries: retryNumber),
+                    userAgent: info.userAgent,
+                    after: wait
+                )
+                emitProgress()
+                return
+            }
             site.failed += 1
             progress.failed += 1
             log(.error, site: site.hostKey, "\(urlText) — HTTP \(statusCode)")
