@@ -735,7 +735,9 @@ extension CrawlEngine: URLSessionDownloadDelegate {
         let id = task.taskIdentifier
         guard let info = taskInfos.removeValue(forKey: id) else { return }
         let tempFile = info.tempFile
-        if let tempFile { try? FileManager.default.removeItem(at: tempFile) }
+        // Keep the downloaded file until the page is read below. Remove it when
+        // this call returns, on every path.
+        defer { if let tempFile { try? FileManager.default.removeItem(at: tempFile) } }
         guard running, !stopped, info.seedIndex < sites.count else { return }
 
         let site = sites[info.seedIndex]
