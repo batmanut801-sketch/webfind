@@ -1,10 +1,107 @@
 name: Build unsigned iOS IPA
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: unsigned-ipa
+  cancel-in-progress: false
+
 jobs:
-  placeholder:
+  build:
+    name: Test, build, package and release
     runs-on: macos-15
+    permissions:
+      contents: write
     steps:
-      - run: echo placeholder
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Run WebFindCore unit tests
+        run: swift test --package-path WebFindCore
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build WebFind for arm64 devices without signing
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project WebFind.xcodeproj \
+            -scheme WebFind \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/WebFind.app"
+          test -d "$APP"
+          rm -rf Payload WebFind.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/WebFind.app
+          # Remove any ad-hoc linker signature so the IPA is fully unsigned.
+          codesign --remove-signature Payload/WebFind.app/WebFind 2>/dev/null || true
+          rm -rf Payload/WebFind.app/_CodeSignature
+          zip -qry WebFind.ipa Payload
+          ls -lh WebFind.ipa
+
+      - name: Verify IPA is unsigned and arm64
+        run: |
+          set -euo pipefail
+          test -f WebFind.ipa
+          rm -rf verify && mkdir verify
+          unzip -q WebFind.ipa -d verify
+          APP="verify/Payload/WebFind.app"
+          test -x "$APP/WebFind"
+          echo "Architectures: $(lipo -archs "$APP/WebFind")"
+          test "$(lipo -archs "$APP/WebFind")" = "arm64"
+          if [ -d "$APP/_CodeSignature" ]; then echo "FAIL: _CodeSignature found"; exit 1; fi
+          if [ -f "$APP/embedded.mobileprovision" ]; then echo "FAIL: embedded.mobileprovision found"; exit 1; fi
+          if codesign -dv "$APP" > codesign-check.txt 2>&1; then
+            cat codesign-check.txt
+            echo "FAIL: codesign reports a signature"; exit 1
+          fi
+          grep -q "not signed" codesign-check.txt
+          echo "OK: WebFind.ipa is an unsigned arm64 IPA"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+
+      - name: Upload IPA as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WebFind-unsigned-ipa
+          path: WebFind.ipa
+          if-no-files-found: error
+
+      - name: Publish release ipa-1 with WebFind.ipa
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view ipa-1 >/dev/null 2>&1; then
+            echo "Release ipa-1 already exists. WebFind.ipa will be replaced."
+          else
+            gh release create ipa-1 WebFind.ipa \
+              --title "WebFind ipa-1 (unsigned IPA)" \
+              --notes "Unsigned WebFind.ipa for arm64 devices. It is not signed by Apple or the developer. Sign it yourself with LCSign on your iPhone before you install it."
+          fi
+          gh release upload ipa-1 WebFind.ipa --clobber
+          gh release view ipa-1 --json url,assets

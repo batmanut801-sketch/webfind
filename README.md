@@ -1,0 +1,144 @@
+# WebFind
+
+WebFind is a small, private search engine for the iPhone. You type words. It shows up to 200 sites from its own crawl that contain those words. Everything is stored on the phone in a local SQLite FTS5 index.
+
+WebFind does **not** use Brave, Google, Bing, or any other search engine, search API, or outside index. It uses only its own local index.
+
+## Features
+
+- **Search tab**: a search box for any words, up to 200 results, and each result shows the title, the site name, the URL, and a short snippet with the matched words in bold indigo. A tap opens the page in the in-app browser (`SFSafariViewController`). The screen shows how many pages are indexed.
+- **Crawler**: starts at each seed's homepage and also tries its `sitemap.xml`. It follows same-site links to a configurable depth (default 2). It has a hard page cap per crawl (default 200, selectable 1 to 200), a delay between requests (default 1 second, selectable), and allowed and blocked domain lists. It skips non-HTML files (images, PDF, video, and more), paths that `robots.txt` disallows for the chosen user agent, and URLs that are already in the index unless "Re-fetch" is on. For each page it stores the URL, site, title, meta description, visible text, and fetch time.
+- **Seeds**: a built-in starter list of 50 popular sites (news, reference, forums, shops, tech). You can add a seed by typing a domain or a full link, import a `.txt` file from the Files app (one seed per line), remove any seed, and restore the starter list.
+- **User agent**: presets for Googlebot, Bingbot, Chrome on iPhone, the WebFind crawler, and a free text field for any user agent. Rotate mode uses a list of user agents, one per request. The chosen user agent is sent on every request: pages, `robots.txt`, `sitemap.xml`, and DNS lookups.
+- **DNS over HTTPS**: before each fetch, WebFind resolves the host name with AdGuard DoH (`https://dns.adguard-dns.com/dns-query`, JSON API). Hosts with no address (ad and tracker hosts) are not fetched. Answers are cached in memory for their TTL. The phone's system DNS is not changed. A blocked or failed lookup is shown in the crawl log.
+- **Local index**: SQLite with an FTS5 virtual table inside the app. No third-party dependencies. Search works offline.
+- **Background work**: page downloads use a background `URLSession`, so switching apps mid-crawl keeps downloads going and results land when you return. A `BGProcessingTask` tops up a small batch of seeds when iOS allows it. Progress is honest, and Stop cancels the rest.
+- **Crawl log**: every request result, per-site status, skip reason, DNS result, and error is listed (newest first).
+
+## Screens
+
+| Tab | What it does | Main controls |
+| --- | --- | --- |
+| Search | Searches the local index for up to 200 pages that contain all typed words. Shows title, site, URL, and a highlighted snippet. Shows the page count. | Search box, clear button, result list, in-app browser sheet |
+| Crawl | Starts and stops a crawl. Shows progress, per-site status, and the crawl log. | Start crawl, Stop, progress bar, counters (indexed, skipped, failed), per-site rows, log rows |
+| Seeds | Lists all seeds and lets you manage them. | Add seed field, Add, Import `.txt`, swipe to delete, Restore starter seeds, count |
+| Settings | Holds all crawler options. | User agent mode and presets, custom user agent, rotation list, page cap, depth, delay, re-fetch toggle, DoH on/off and endpoint, allowed and blocked domain lists, clear local index |
+
+## How it works
+
+### Search
+
+Each typed word is cleaned to letters and numbers and turned into an FTS5 prefix term, for example `"quantum"* AND "telescope"*`. Only pages that contain all words are returned, best matches first (BM25 with more weight on the title). The result cap is 200. `snippet()` returns a short piece of the visible text with the matched words marked. The app turns that into a styled text and also highlights any word that matches the query.
+
+### Crawler
+
+1. Each seed is prepared first: WebFind fetches `robots.txt` and `sitemap.xml` (a sitemap index reads up to 3 child sitemaps). Every request uses the next user agent and goes through DoH first.
+2. The homepage (depth 0) and same-site sitemap URLs (depth 1) go into the seed's queue.
+3. Pages are scheduled round-robin across seeds, at most 3 downloads at a time and never more than the page cap. Each scheduled page waits for the configured delay.
+4. For each downloaded page: check the HTTP status, skip non-HTML (by `Content-Type`) and files larger than 3 MB, reject off-site redirects, read the HTML (script, style, noscript, and similar content is removed), then store it with an upsert.
+5. If the page depth is below the maximum, same-site links are added to the queue. Links without `http`/`https`, links with fragment-only or `mailto:`/`javascript:` targets, file links (`.pdf`, `.jpg`, `.mp4`, `.zip`, ...), tracking query parameters (`utm_*`, `fbclid`, `gclid`, ...), other sites, and domains on the blocked list (or not on the allowed list) are removed.
+6. `robots.txt` is applied for the user agent of each request. Crawler user agents use their own group (`Googlebot`, `bingbot`, `WebFindBot`); browser-like user agents use the `*` group.
+
+### User agents
+
+| Preset | Value |
+| --- | --- |
+| Googlebot | `Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)` |
+| Bingbot | `Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)` |
+| Chrome on iPhone | `Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1` |
+| WebFind crawler | `WebFindBot/1.0 (+https://github.com/batmanut801-sketch/webfind)` |
+| Custom | Any text you type |
+
+### DNS over HTTPS
+
+`DoHResolver` sends `GET <endpoint>?name=<host>&type=A` with `Accept: application/dns-json` and the current user agent. If there is no `A` answer, it asks for `AAAA`. AdGuard returns `0.0.0.0` or `::` (or NXDOMAIN) for blocked hosts. A host with no usable address is **not fetched**, and the log shows "DoH gave no address". An answer is cached in memory for its TTL (clamped to 30 to 3600 seconds). A network or HTTP error is reported as a failed lookup in the log, and the crawl continues with the next link.
+
+WebFind does not change the phone's DNS settings. After a host passes the DoH check, the page request itself is made by iOS `URLSession` to the original host name.
+
+### Background behaviour
+
+- Page downloads run in a background `URLSession` (`URLSessionConfiguration.background`). When you switch apps, the downloads continue. When you come back, the delegate receives each finished file, parses it, and adds it to the index.
+- `robots.txt` and `sitemap.xml` fetches are small foreground requests. They run while the app is active.
+- `BGProcessingTask` (`com.frankcontreras.webfind.refresh`, registered in `BackgroundRefresh.swift`) is scheduled when the app goes to the background, at least one hour later. When iOS runs it, WebFind crawls 3 seeds (rotating through the seed list) with a cap of 12 pages, depth 1, delay 0.2 seconds, and re-fetch on. The task stops itself after 20 seconds or when the batch ends.
+- Stop cancels the session and all remaining work. Pages that were already stored stay in the index.
+
+### Local index
+
+`WebFindCore/IndexStore.swift` opens one SQLite file in `Application Support/WebFind/webfind.sqlite` (WAL mode).
+
+```sql
+CREATE TABLE pages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL UNIQUE,
+    site TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    content TEXT NOT NULL,
+    fetched_at REAL NOT NULL
+);
+CREATE VIRTUAL TABLE pages_fts USING fts5(
+    title, description, content,
+    content='pages', content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+```
+
+Triggers keep `pages_fts` in sync for inserts, updates, and deletes. Search uses `bm25()` and `snippet()`.
+
+## Project layout
+
+```
+WebFind/                 SwiftUI app (Search, Crawl, Seeds, Settings)
+WebFindCore/             Swift package: HTML reader, link filter, robots.txt, sitemap reader,
+                         seeds, user agents, DoH resolver and parser, SQLite FTS5 index
+WebFindCore/Tests/       Unit tests and the FTS end-to-end dry run
+project.yml              XcodeGen project definition
+.github/workflows/       "Build unsigned iOS IPA" workflow
+```
+
+## Build information
+
+- **Workflow**: `Build unsigned iOS IPA` in `.github/workflows/build-ipa.yml`. It runs on every push to `main` and on manual dispatch.
+- **Runner**: `macos-15` (free for public repositories).
+- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa`, verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-1`** with the asset **`WebFind.ipa`**.
+- **Unsigned check**: the IPA must contain `Payload/WebFind.app/WebFind` for `arm64` only, no `_CodeSignature` folder, no `embedded.mobileprovision`, and `codesign -dv` must report that the app is not signed.
+- **Install**: download `WebFind.ipa` from release [`ipa-1`](../../releases/tag/ipa-1), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
+- **Bundle ID**: `com.frankcontreras.webfind`.
+- **Build locally** (macOS with Xcode 16 or newer):
+
+```sh
+brew install xcodegen
+swift test --package-path WebFindCore
+xcodegen generate
+xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
+  -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+```
+
+## Tests
+
+`swift test --package-path WebFindCore` runs 56 tests on the macOS runner:
+
+- `HTMLTextExtractorTests`: title, meta description, visible text, script/style removal, entities, links, base tag, malformed HTML, charset decoding.
+- `LinkFilterTests`: URL cleanup, tracking parameters, non-HTML files, same-site subdomains, allowed/blocked lists.
+- `DoHResolverTests`: JSON answer parsing, `0.0.0.0` blocking, NXDOMAIN, A then AAAA, caching and TTL, HTTP and network errors, request URL and headers.
+- `RobotsTxtTests`: group selection (Googlebot, Bingbot, WebFindBot, `*`), wildcards, longest match, Allow ties, query strings.
+- `SitemapAndSeedTests`, `UserAgentsTests`: sitemap and sitemap index parsing, seed normalization and `.txt` import, 50 unique starter seeds, presets, rotation, settings clamping and JSON round trip.
+- `IndexStoreTests`: an end-to-end dry run of the FTS index with fake pages (single word, prefix, two words, snippets, special characters, upsert refresh, 200 result cap, remove, clear), reopening the database, and diacritics folding.
+
+## Honest limits
+
+- WebFind does not run JavaScript. Pages that build their text with JavaScript may give little or no visible text, and WebFind skips pages without readable HTML.
+- The DoH step is a check before each fetch. The page request after the check goes to the host name through iOS `URLSession`.
+- Background downloads need the app process to stay alive (suspended is fine). If you force-quit WebFind during a crawl, the remaining queue is not restored.
+- `BGProcessingTask` is best effort. iOS decides when, and if, it runs.
+- A `robots.txt` fetch that fails with a network error is logged, and the crawl continues with all paths allowed for that site.
+- Sitemap indexes read up to 3 child sitemaps per seed, and each seed queues up to 100 same-site sitemap URLs.
+
+## Support
+
+I'm here helping the community and would appreciate your help. Venmo me at https://venmo.com/u/Frank-Contreras-80
+
+## License
+
+MIT. See [LICENSE](LICENSE).
