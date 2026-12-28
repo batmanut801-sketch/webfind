@@ -30,6 +30,9 @@ jobs:
       - name: Run WebFindCore unit tests
         run: swift test --package-path WebFindCore
 
+      - name: Draw the app icon
+        run: swift scripts/MakeIcon.swift WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -83,6 +86,9 @@ jobs:
           echo "OK: WebFind.ipa is an unsigned arm64 IPA"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
+          ls "$APP"
+          test -f "$APP/AppIcon60x60@3x.png"
 
       - name: Upload IPA as workflow artifact
         uses: actions/upload-artifact@v4
@@ -91,17 +97,17 @@ jobs:
           path: WebFind.ipa
           if-no-files-found: error
 
-      - name: Publish release ipa-3 with WebFind.ipa
+      - name: Publish release ipa-4 with WebFind.ipa
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view ipa-3 >/dev/null 2>&1; then
-            echo "Release ipa-3 already exists. WebFind.ipa will be replaced."
+          if gh release view ipa-4 >/dev/null 2>&1; then
+            echo "Release ipa-4 already exists. WebFind.ipa will be replaced."
           else
-            gh release create ipa-3 WebFind.ipa \
-              --title "WebFind ipa-3 (unsigned IPA)" \
+            gh release create ipa-4 WebFind.ipa \
+              --title "WebFind ipa-4 (unsigned IPA)" \
               --notes "Unsigned WebFind.ipa for arm64 devices. It is not signed by Apple or the developer. Sign it yourself with LCSign on your iPhone before you install it."
           fi
-          gh release upload ipa-3 WebFind.ipa --clobber
-          gh release view ipa-3 --json url,assets
+          gh release upload ipa-4 WebFind.ipa --clobber
+          gh release view ipa-4 --json url,assets

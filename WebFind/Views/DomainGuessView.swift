@@ -7,9 +7,21 @@ import WebFindCore
 struct DomainGuessView: View {
     @EnvironmentObject private var model: AppModel
     @State private var wordsInput = ""
+    @State private var customEndingsDraft = ""
+    @State private var endingsLoaded = false
 
     private var candidates: [DomainCandidate] {
-        DomainGuesser.candidates(forWords: wordsInput, limit: model.settings.guessCandidateLimit)
+        DomainGuesser.candidates(
+            forWords: wordsInput,
+            limit: model.settings.guessCandidateLimit,
+            customTLDs: model.settings.customTLDs
+        )
+    }
+
+    private var endingsText: String {
+        DomainGuesser.effectiveTLDs(custom: model.settings.customTLDs)
+            .map { "." + $0 }
+            .joined(separator: ", ")
     }
 
     var body: some View {
@@ -24,6 +36,12 @@ struct DomainGuessView: View {
         .onChange(of: model.settings.guessCandidateLimit) { _, newValue in
             let fixed = DomainGuesser.normalizedLimit(newValue)
             if fixed != newValue { model.settings.guessCandidateLimit = fixed }
+        }
+        .onAppear {
+            if !endingsLoaded {
+                customEndingsDraft = model.settings.customTLDs.map { "." + $0 }.joined(separator: ", ")
+                endingsLoaded = true
+            }
         }
     }
 
@@ -45,13 +63,33 @@ struct DomainGuessView: View {
                     .frame(width: 90)
                     .disabled(model.isGuessing)
             }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Custom domain endings (optional)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("For example .ai, .app, .xyz, co.uk", text: $customEndingsDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .submitLabel(.done)
+                    .disabled(model.isGuessing)
+            }
+            Text("Endings used: \(endingsText) — \(DomainGuesser.effectiveTLDs(custom: model.settings.customTLDs).count) in all.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             Text(countText)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } header: {
-            Text("Words and limit")
+            Text("Words, endings and limit")
         } footer: {
-            Text("WebFind builds likely domain names from your words: joined (utahsolar.com), hyphenated (utah-solar.com), reversed (solarutah.com), with “the” and “my” prefixes, and across .com, .net, .org, .io, .co and .us. Each one is checked with the AdGuard DoH resolver only. No search engine or outside index is used. The limit is 1 to \(DomainGuesser.maximumCandidateLimit); the default is \(DomainGuesser.defaultCandidateLimit).")
+            Text("WebFind builds likely domain names from your words: joined (utahsolar.com), hyphenated (utah-solar.com), reversed (solarutah.com), with “the” and “my” prefixes. It tries the built-in endings .com, .net, .org, .io, .co and .us, then any custom endings you add here (up to \(DomainGuesser.maximumCustomTLDs), for example .ai, .app or co.uk). A leading dot is optional. Each candidate is checked with the AdGuard DoH resolver only. No search engine or outside index is used. The candidate limit is 1 to \(DomainGuesser.maximumCandidateLimit); the default is \(DomainGuesser.defaultCandidateLimit).")
+        }
+        .onChange(of: customEndingsDraft) { _, newValue in
+            let parsed = DomainGuesser.parseTLDList(newValue)
+            if parsed != model.settings.customTLDs {
+                model.settings.customTLDs = parsed
+            }
         }
     }
 

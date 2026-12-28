@@ -263,7 +263,11 @@ final class AppModel: ObservableObject {
     func startGuess(wordsInput: String) {
         guard !isCrawling, !isGuessing else { return }
         let normalized = settings.normalized()
-        let candidates = DomainGuesser.candidates(forWords: wordsInput, limit: normalized.guessCandidateLimit)
+        let candidates = DomainGuesser.candidates(
+            forWords: wordsInput,
+            limit: normalized.guessCandidateLimit,
+            customTLDs: normalized.customTLDs
+        )
         guard !candidates.isEmpty else {
             guessStatus = "Type one or more words first, for example utah solar."
             return

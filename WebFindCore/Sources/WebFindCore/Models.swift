@@ -168,13 +168,16 @@ public struct CrawlSettings: Codable, Equatable, Sendable {
     public var refreshExisting: Bool = false
     /// How many candidate domain names the "Guess domains from words" mode builds and checks.
     public var guessCandidateLimit: Int = 200
+    /// Extra domain endings for "Guess domains from words", for example `ai` or `co.uk`.
+    /// The built-in endings (.com, .net, .org, .io, .co, .us) are always used.
+    public var customTLDs: [String] = []
 
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
         case pageCap, maxDepth, delaySeconds, userAgentMode, selectedPreset, customUserAgent
         case rotationList, dohEnabled, dohEndpoint, allowedDomains, blockedDomains, refreshExisting
-        case guessCandidateLimit
+        case guessCandidateLimit, customTLDs
     }
 
     /// Decodes saved settings. A key that is missing (for example settings
@@ -195,6 +198,7 @@ public struct CrawlSettings: Codable, Equatable, Sendable {
         blockedDomains = try container.decodeIfPresent([String].self, forKey: .blockedDomains) ?? defaults.blockedDomains
         refreshExisting = try container.decodeIfPresent(Bool.self, forKey: .refreshExisting) ?? defaults.refreshExisting
         guessCandidateLimit = try container.decodeIfPresent(Int.self, forKey: .guessCandidateLimit) ?? defaults.guessCandidateLimit
+        customTLDs = try container.decodeIfPresent([String].self, forKey: .customTLDs) ?? defaults.customTLDs
     }
 
     /// The user agent used when mode is `.single`.
@@ -211,6 +215,7 @@ public struct CrawlSettings: Codable, Equatable, Sendable {
         var copy = self
         copy.pageCap = max(1, pageCap)
         copy.guessCandidateLimit = min(DomainGuesser.maximumCandidateLimit, max(1, guessCandidateLimit))
+        copy.customTLDs = DomainGuesser.normalizeTLDs(customTLDs)
         copy.maxDepth = min(CrawlSettings.maximumDepth, max(0, maxDepth))
         copy.delaySeconds = min(30, max(0, delaySeconds))
         copy.customUserAgent = customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)

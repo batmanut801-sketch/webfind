@@ -129,6 +129,7 @@ final class UserAgentsTests: XCTestCase {
         XCTAssertEqual(CrawlSettings.defaultPageCap, 200)
         settings.pageCap = 5000
         settings.guessCandidateLimit = 9999
+        settings.customTLDs = [".AI", "ai", "com", "bad tld", "-x", "co.uk"]
         settings.maxDepth = 99
         settings.delaySeconds = -3
         settings.allowedDomains = ["https://www.Example.com/x", "example.com"]
@@ -138,6 +139,7 @@ final class UserAgentsTests: XCTestCase {
         let normalized = settings.normalized()
         XCTAssertEqual(normalized.pageCap, 5000)
         XCTAssertEqual(normalized.guessCandidateLimit, 2000)
+        XCTAssertEqual(normalized.customTLDs, ["ai", "co.uk"])
         XCTAssertEqual(normalized.maxDepth, 5)
         XCTAssertEqual(normalized.delaySeconds, 0)
         XCTAssertEqual(normalized.allowedDomains, ["example.com"])
@@ -175,6 +177,7 @@ final class UserAgentsTests: XCTestCase {
         let decoded = try JSONDecoder().decode(CrawlSettings.self, from: Data(oldJSON.utf8))
         XCTAssertEqual(decoded.pageCap, 5000)
         XCTAssertEqual(decoded.guessCandidateLimit, 200)
+        XCTAssertEqual(decoded.customTLDs, [])
         XCTAssertEqual(decoded.rotationList, ["UA"])
         // The old AdGuard JSON path (`/dns-query`) now gives HTTP 400 and is moved to `/resolve`.
         XCTAssertEqual(decoded.dohEndpoint, "https://dns.adguard-dns.com/dns-query")
@@ -206,6 +209,7 @@ final class UserAgentsTests: XCTestCase {
         var settings = CrawlSettings()
         settings.pageCap = 5000
         settings.guessCandidateLimit = 350
+        settings.customTLDs = ["ai", "co.uk"]
         settings.maxDepth = 3
         settings.delaySeconds = 0.6
         settings.userAgentMode = .rotate

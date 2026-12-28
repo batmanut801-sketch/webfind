@@ -75,6 +75,51 @@ final class DomainGuesserTests: XCTestCase {
         XCTAssertTrue(DomainGuesser.candidates(forWords: "   ").isEmpty)
         XCTAssertTrue(DomainGuesser.candidates(forWords: "!!!").isEmpty)
     }
+
+    func testCustomEndingsAreCleaned() {
+        XCTAssertEqual(DomainGuesser.normalizedTLD("AI"), "ai")
+        XCTAssertEqual(DomainGuesser.normalizedTLD(".App"), "app")
+        XCTAssertEqual(DomainGuesser.normalizedTLD("  co.uk  "), "co.uk")
+        XCTAssertEqual(DomainGuesser.normalizedTLD(".co.uk."), "co.uk")
+        XCTAssertEqual(DomainGuesser.normalizedTLD("café"), "cafe")
+        XCTAssertEqual(DomainGuesser.normalizedTLD("x-y"), "x-y")
+        XCTAssertNil(DomainGuesser.normalizedTLD(""))
+        XCTAssertNil(DomainGuesser.normalizedTLD("."))
+        XCTAssertNil(DomainGuesser.normalizedTLD("a b"))
+        XCTAssertNil(DomainGuesser.normalizedTLD("-bad"))
+        XCTAssertNil(DomainGuesser.normalizedTLD("bad-"))
+        XCTAssertNil(DomainGuesser.normalizedTLD("a..b"))
+        XCTAssertNil(DomainGuesser.normalizedTLD("123"))
+        XCTAssertNil(DomainGuesser.normalizedTLD("a/b"))
+        XCTAssertNil(DomainGuesser.normalizedTLD(String(repeating: "a", count: 41)))
+    }
+
+    func testCustomEndingListDropsInvalidBuiltInAndDuplicates() {
+        let list = DomainGuesser.normalizeTLDs([".ai", "AI", "com", "app", "bad tld", "co.uk", "ai", ".xyz"])
+        XCTAssertEqual(list, ["ai", "app", "co.uk", "xyz"])
+        // At most 20 custom endings.
+        let many = (1...30).map { "t\($0)" }
+        XCTAssertEqual(DomainGuesser.normalizeTLDs(many).count, DomainGuesser.maximumCustomTLDs)
+        XCTAssertEqual(DomainGuesser.parseTLDList(".ai, .app; xyz\nco.uk, ai"), ["ai", "app", "xyz", "co.uk"])
+        XCTAssertEqual(DomainGuesser.parseTLDList("  "), [])
+        XCTAssertEqual(DomainGuesser.effectiveTLDs(custom: ["ai", "com"]), ["com", "net", "org", "io", "co", "us", "ai"])
+    }
+
+    func testCandidatesIncludeCustomEndingsAfterBuiltInOnes() {
+        let candidates = DomainGuesser.candidates(forWords: "utah solar", customTLDs: [".ai", "co.uk"])
+        // 6 base names x 8 endings (.com .net .org .io .co .us .ai co.uk)
+        XCTAssertEqual(candidates.count, 48)
+        XCTAssertEqual(candidates.first?.host, "utahsolar.com")
+        let hosts = Set(candidates.map(\.host))
+        XCTAssertTrue(hosts.contains("utahsolar.ai"))
+        XCTAssertTrue(hosts.contains("utahsolar.co.uk"))
+        XCTAssertTrue(hosts.contains("myutahsolar.co.uk"))
+        // The limit still applies.
+        let limited = DomainGuesser.candidates(forWords: "utah solar", limit: 7, customTLDs: ["ai"])
+        XCTAssertEqual(limited.map(\.host), ["utahsolar.com", "utahsolar.net", "utahsolar.org", "utahsolar.io", "utahsolar.co", "utahsolar.us", "utahsolar.ai"])
+        XCTAssertTrue(candidates.allSatisfy { DomainGuesser.effectiveTLDs(custom: ["ai", "co.uk"]).contains(String($0.host.split(separator: ".", maxSplits: 1).last!)) })
+        XCTAssertTrue(candidates.allSatisfy { SeedParser.normalize($0.url)?.url == $0.url })
+    }
 }
 
 final class ParkedPageDetectorTests: XCTestCase {

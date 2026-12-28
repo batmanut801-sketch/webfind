@@ -24,6 +24,57 @@ public enum DomainGuesser {
     public static let defaultCandidateLimit = 200
     public static let maximumCandidateLimit = 2000
     public static let maximumWords = 8
+    /// Most custom domain endings a user can add.
+    public static let maximumCustomTLDs = 20
+    /// Longest custom domain ending, in characters (for example `co.uk`).
+    public static let maximumTLDLength = 40
+
+    /// Cleans one custom domain ending. A leading dot is optional (`ai` and
+    /// `.ai` give the same result). It must have one or more labels of ASCII
+    /// letters, digits and hyphens, with single dots between them, and at least
+    /// one letter. Returns nil when the text is not a valid ending.
+    public static func normalizedTLD(_ raw: String) -> String? {
+        let folded = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        var value = folded.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while value.hasPrefix(".") { value.removeFirst() }
+        while value.hasSuffix(".") { value.removeLast() }
+        guard !value.isEmpty, value.count <= maximumTLDLength else { return nil }
+        guard value.contains(where: { $0.isASCII && $0.isLetter }) else { return nil }
+        let labels = value.split(separator: ".", omittingEmptySubsequences: false)
+        for label in labels {
+            guard !label.isEmpty, label.count <= 24 else { return nil }
+            guard label.first != "-", label.last != "-" else { return nil }
+            for ch in label {
+                guard ch.isASCII, ch.isLetter || ch.isNumber || ch == "-" else { return nil }
+            }
+        }
+        return value
+    }
+
+    /// Cleans a list of custom domain endings: drops invalid entries, removes
+    /// the built-in endings and duplicates, and keeps at most `maximumCustomTLDs`.
+    public static func normalizeTLDs(_ raw: [String]) -> [String] {
+        var out: [String] = []
+        for item in raw {
+            guard let tld = normalizedTLD(item) else { continue }
+            if tlds.contains(tld) || out.contains(tld) { continue }
+            out.append(tld)
+            if out.count >= maximumCustomTLDs { break }
+        }
+        return out
+    }
+
+    /// Reads custom domain endings typed in a text field. Entries can be
+    /// separated by commas, semicolons, spaces or new lines.
+    public static func parseTLDList(_ text: String) -> [String] {
+        let parts = text.split(whereSeparator: { $0 == "," || $0 == ";" || $0.isWhitespace })
+        return normalizeTLDs(parts.map(String.init))
+    }
+
+    /// The built-in endings followed by the valid custom endings.
+    public static func effectiveTLDs(custom: [String]) -> [String] {
+        tlds + normalizeTLDs(custom)
+    }
 
     /// Keeps a typed candidate limit inside 1 to 2000.
     public static func normalizedLimit(_ value: Int) -> Int {
@@ -85,15 +136,17 @@ public enum DomainGuesser {
     }
 
     /// Builds the candidate list for the typed words, in order, with each base
-    /// name across the common TLDs. Stops at `limit` (clamped to 1 to 2000).
-    public static func candidates(forWords input: String, limit: Int = defaultCandidateLimit) -> [DomainCandidate] {
+    /// name across the common TLDs and any custom endings. Stops at `limit`
+    /// (clamped to 1 to 2000).
+    public static func candidates(forWords input: String, limit: Int = defaultCandidateLimit, customTLDs: [String] = []) -> [DomainCandidate] {
         let words = words(from: input)
         guard !words.isEmpty else { return [] }
         let cap = normalizedLimit(limit)
+        let endings = effectiveTLDs(custom: customTLDs)
         var out: [DomainCandidate] = []
         var seen = Set<String>()
         for base in baseNames(for: words) {
-            for tld in tlds {
+            for tld in endings {
                 let host = "\(base).\(tld)"
                 if !seen.insert(host).inserted { continue }
                 out.append(DomainCandidate(host: host, url: "https://\(host)"))
