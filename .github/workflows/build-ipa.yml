@@ -106,17 +106,25 @@ jobs:
           path: WebFind.ipa
           if-no-files-found: error
 
-      - name: Publish release ipa-8 with WebFind.ipa
+      - name: Publish release with WebFind.ipa
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view ipa-8 >/dev/null 2>&1; then
-            echo "Release ipa-8 already exists. WebFind.ipa will be replaced."
+          APP="build/Build/Products/Release-iphoneos/WebFind.app"
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
+          TAG="$VERSION"
+          TITLE="WebFind ${VERSION} (${BUILD}) (unsigned IPA)"
+          NOTES="Unsigned WebFind.ipa for arm64 devices, version ${VERSION} (build ${BUILD}). It is not signed by Apple or the developer. Sign it yourself with LCSign on your iPhone before you install it."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. WebFind.ipa will be replaced."
+            gh release upload "$TAG" WebFind.ipa --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create ipa-8 WebFind.ipa \
-              --title "WebFind ipa-8 (unsigned IPA)" \
-              --notes "Unsigned WebFind.ipa for arm64 devices. It is not signed by Apple or the developer. Sign it yourself with LCSign on your iPhone before you install it."
+            gh release create "$TAG" WebFind.ipa \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
           fi
-          gh release upload ipa-8 WebFind.ipa --clobber
-          gh release view ipa-8 --json url,assets
+          gh release view "$TAG" --json tagName,name,url,assets
