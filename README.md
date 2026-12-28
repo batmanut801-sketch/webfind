@@ -148,7 +148,7 @@ xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
 
 ## Tests
 
-`swift test --package-path WebFindCore` runs 79 tests on the macOS runner:
+`swift test --package-path WebFindCore` runs 78 tests on the macOS runner:
 
 - `HTMLTextExtractorTests`: title, meta description, visible text, script/style removal, entities, links, base tag, malformed HTML, charset decoding.
 - `LinkFilterTests`: URL cleanup, tracking parameters, non-HTML files, same-site subdomains, allowed/blocked lists.
