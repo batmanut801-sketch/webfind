@@ -1,0 +1,58 @@
+import Foundation
+import WebFindCore
+
+/// Result of a small foreground request (robots.txt, sitemap.xml, child sitemaps).
+enum DirectFetchResult {
+    case success(data: Data, finalURL: URL, mimeType: String, charset: String?)
+    case httpError(status: Int, mimeType: String)
+    /// DoH gave no address, or the response is not usable.
+    case skipped(reason: String)
+    /// The lookup or the connection failed.
+    case failed(reason: String)
+}
+
+/// A small foreground fetcher for robots.txt and sitemap files. It uses the
+/// same user-agent provider and the same DoH resolver as the page crawler.
+enum DirectFetcher {
+    static let maximumBytes = 2_000_000
+
+    static func fetch(url: URL, userAgent: String, settings: CrawlSettings, resolver: DoHResolver) async -> DirectFetchResult {
+        guard let host = url.host, !host.isEmpty else {
+            return .failed(reason: "URL has no host")
+        }
+        if settings.dohEnabled {
+            let status = await resolver.resolve(host: host, userAgent: userAgent)
+            if Task.isCancelled { return .failed(reason: "Cancelled") }
+            switch status {
+            case .resolved:
+                break
+            case .blocked(let reason):
+                return .skipped(reason: "DoH gave no address (\(reason))")
+            case .failed(let reason):
+                return .failed(reason: "DoH lookup failed (\(reason))")
+            }
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.httpMethod = "GET"
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.1", forHTTPHeaderField: "Accept")
+        request.setValue("en-US,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return .failed(reason: "No HTTP response")
+            }
+            let mime = (http.mimeType ?? "").lowercased()
+            if !(200..<300).contains(http.statusCode) {
+                return .httpError(status: http.statusCode, mimeType: mime)
+            }
+            if data.count > maximumBytes {
+                return .skipped(reason: "Response is too large (\(data.count / 1024) KB)")
+            }
+            return .success(data: data, finalURL: http.url ?? url, mimeType: mime, charset: http.textEncodingName)
+        } catch {
+            return .failed(reason: error.localizedDescription)
+        }
+    }
+}

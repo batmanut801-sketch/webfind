@@ -1,0 +1,48 @@
+name: WebFind
+options:
+  bundleIdPrefix: com.frankcontreras
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_STRICT_CONCURRENCY: minimal
+
+packages:
+  WebFindCore:
+    path: WebFindCore
+
+targets:
+  WebFind:
+    type: application
+    platform: iOS
+    sources:
+      - path: WebFind
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: WebFindCore
+        product: WebFindCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.frankcontreras.webfind
+        PRODUCT_NAME: WebFind
+        INFOPLIST_FILE: WebFind/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_IDENTITY: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
