@@ -1,42 +1,36 @@
 #!/usr/bin/env swift
-import AppKit
+import Foundation
 import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 
 // Draws the WebFind app icon: an indigo-to-violet square with a white
-// magnifying glass and a small globe in the lens. The PNG has no alpha
-// channel, which iOS app icons require.
+// magnifying glass and a small globe in the lens.
 //
 // Usage: swift scripts/MakeIcon.swift <output.png>
+//
+// The PNG is written with RGBA bytes where alpha is skipped, so the result has
+// no alpha channel. The build workflow also converts the PNG to JPEG and back
+// with `sips` and checks that the result has no alpha.
 
 let outputPath = CommandLine.arguments.dropFirst().first ?? "AppIcon-1024.png"
 let side = 1024
-
-guard let rep = NSBitmapImageRep(
-    bitmapDataPlanes: nil,
-    pixelsWide: side,
-    pixelsHigh: side,
-    bitsPerSample: 8,
-    samplesPerPixel: 3,
-    hasAlpha: false,
-    isPlanar: false,
-    colorSpaceName: .deviceRGB,
-    bytesPerRow: 0,
-    bitsPerPixel: 0
-) else {
-    fatalError("Cannot create the icon bitmap")
-}
-
-guard let graphics = NSGraphicsContext(bitmapImageRep: rep) else {
-    fatalError("Cannot create the icon graphics context")
-}
-
-NSGraphicsContext.saveGraphicsState()
-NSGraphicsContext.current = graphics
-let ctx = graphics.cgContext
 let size = CGFloat(side)
+let space = CGColorSpaceCreateDeviceRGB()
+
+guard let ctx = CGContext(
+    data: nil,
+    width: side,
+    height: side,
+    bitsPerComponent: 8,
+    bytesPerRow: 0,
+    space: space,
+    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+) else {
+    fatalError("Cannot create the icon bitmap context")
+}
 
 // Background: indigo at the top-left to violet at the bottom-right.
-let space = CGColorSpaceCreateDeviceRGB()
 let colors = [
     CGColor(colorSpace: space, components: [0.22, 0.20, 0.70, 1.0])!,
     CGColor(colorSpace: space, components: [0.43, 0.24, 0.68, 1.0])!
@@ -69,8 +63,9 @@ if let glow = CGGradient(
     )
 }
 
-ctx.setFillColor(CGColor(colorSpace: space, components: [1, 1, 1, 1])!)
-ctx.setStrokeColor(CGColor(colorSpace: space, components: [1, 1, 1, 1])!)
+let white = CGColor(colorSpace: space, components: [1, 1, 1, 1])!
+ctx.setFillColor(white)
+ctx.setStrokeColor(white)
 ctx.setLineCap(.round)
 ctx.setLineJoin(.round)
 
@@ -113,10 +108,16 @@ for y in [center.y + offset, center.y - offset] {
     ctx.strokePath()
 }
 
-NSGraphicsContext.restoreGraphicsState()
-
-guard let data = rep.representation(using: .png, properties: [:]) else {
-    fatalError("Cannot encode the icon PNG")
+guard let image = ctx.makeImage() else {
+    fatalError("Cannot make the icon image")
 }
-try data.write(to: URL(fileURLWithPath: outputPath))
-print("Wrote \(outputPath) (\(data.count) bytes)")
+let url = URL(fileURLWithPath: outputPath)
+guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+    fatalError("Cannot create the icon PNG at \(outputPath)")
+}
+CGImageDestinationAddImage(destination, image, nil)
+guard CGImageDestinationFinalize(destination) else {
+    fatalError("Cannot write the icon PNG at \(outputPath)")
+}
+let bytes = (try? Data(contentsOf: url).count) ?? 0
+print("Wrote \(outputPath) (\(bytes) bytes)")

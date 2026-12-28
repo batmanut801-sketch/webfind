@@ -16,7 +16,7 @@ WebFind does **not** use Brave, Google, Bing, or any other search engine, search
 - **Local index**: SQLite with an FTS5 virtual table inside the app. No third-party dependencies. Search works offline.
 - **Background work**: page downloads use a background `URLSession`, so switching apps mid-crawl keeps downloads going and results land when you return. A `BGProcessingTask` tops up a small batch of seeds when iOS allows it. Progress is honest, and Stop cancels the rest.
 - **Crawl log**: every request result, per-site status, skip reason, DNS result, and error is listed (newest first).
-- **App icon**: WebFind has its own icon: a white magnifying glass with a small globe in the lens on an indigo-to-violet square. The 1024×1024 PNG is drawn by `scripts/MakeIcon.swift` with CoreGraphics during the build, so it has no alpha channel and no outside image files are needed.
+- **App icon**: WebFind has its own icon: a white magnifying glass with a small globe in the lens on an indigo-to-violet square. The 1024×1024 icon is drawn by `scripts/MakeIcon.swift` with CoreGraphics during the build. The workflow turns it into a PNG with `sips` and checks that it has no alpha channel. No outside image files are needed.
 
 ## Screens
 
@@ -116,7 +116,7 @@ WebFindCore/             Swift package: HTML reader, link filter, robots.txt, si
                          seeds, user agents, DoH resolver and parser, domain guesser and
                          parked-page detector, SQLite FTS5 index
 WebFindCore/Tests/       Unit tests and the FTS end-to-end dry run
-scripts/MakeIcon.swift   Draws the 1024x1024 app icon PNG (CoreGraphics)
+scripts/MakeIcon.swift   Draws the 1024x1024 app icon with CoreGraphics (used by the build)
 project.yml              XcodeGen project definition
 .github/workflows/       "Build unsigned iOS IPA" workflow
 ```
@@ -125,7 +125,7 @@ project.yml              XcodeGen project definition
 
 - **Workflow**: `Build unsigned iOS IPA` in `.github/workflows/build-ipa.yml`. It runs on every push to `main` and on manual dispatch.
 - **Runner**: `macos-15` (free for public repositories).
-- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, draw the app icon with `swift scripts/MakeIcon.swift WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png`, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa`, verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-4`** with the asset **`WebFind.ipa`**. (Releases [`ipa-1`](../../releases/tag/ipa-1), [`ipa-2`](../../releases/tag/ipa-2) and [`ipa-3`](../../releases/tag/ipa-3) stay online for the older versions.)
+- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, draw the app icon with `swift scripts/MakeIcon.swift` into `WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` and turn it into a PNG without alpha with `sips`, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa` (with the compiled icon files), verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-4`** with the asset **`WebFind.ipa`**. (Releases [`ipa-1`](../../releases/tag/ipa-1), [`ipa-2`](../../releases/tag/ipa-2) and [`ipa-3`](../../releases/tag/ipa-3) stay online for the older versions.)
 - **Unsigned check**: the IPA must contain `Payload/WebFind.app/WebFind` for `arm64` only, the app icon files (`AppIcon60x60@3x.png`), no `_CodeSignature` folder, no `embedded.mobileprovision`, and `codesign -dv` must report that the app is not signed.
 - **Install**: download `WebFind.ipa` from release [`ipa-4`](../../releases/tag/ipa-4), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
 - **Bundle ID**: `com.frankcontreras.webfind`. Version 1.2.0 (build 4).
@@ -134,7 +134,10 @@ project.yml              XcodeGen project definition
 ```sh
 brew install xcodegen
 swift test --package-path WebFindCore
-swift scripts/MakeIcon.swift WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+ICON=WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+swift scripts/MakeIcon.swift "$ICON"
+sips -s format jpeg -s formatOptions 100 "$ICON" --out /tmp/webfind-icon.jpg
+sips -s format png /tmp/webfind-icon.jpg --out "$ICON"
 xcodegen generate
 xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
