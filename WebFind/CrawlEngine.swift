@@ -60,9 +60,15 @@ struct CrawlProgress: Equatable {
 /// they change state. Callbacks (`onLog`, `onProgress`, `onFinished`) are
 /// always called on the main queue.
 final class CrawlEngine: NSObject {
+    private enum CandidateKind {
+        case page
+        case script
+    }
+
     private struct Candidate {
         let url: URL
         let depth: Int
+        var kind: CandidateKind = .page
         var retries: Int = 0
     }
 
@@ -77,6 +83,7 @@ final class CrawlEngine: NSObject {
     private struct TaskInfo {
         let seedIndex: Int
         let depth: Int
+        let kind: CandidateKind
         let url: URL
         var tempFile: URL?
         let userAgent: String
@@ -104,6 +111,7 @@ final class CrawlEngine: NSObject {
         var robotsCache: [String: RobotsTxt] = [:]
         var frontier: [Candidate] = []
         var seen: Set<String> = []
+        var seenScripts: Set<String> = []
         var prepared = false
         var active = 0
         var retryWaiting = 0
@@ -348,67 +356,89 @@ final class CrawlEngine: NSObject {
         await pause(requestDelay)
         if Task.isCancelled || isHalted { return outcome }
 
-        // sitemap.xml
-        let sitemapURL = snapshot.origin.appendingPathComponent("sitemap.xml")
+        // Sitemaps. Names from robots.txt come first, then common paths:
+        // sitemap.xml, sitemap_index.xml, sitemap-index.xml and sitemap.txt.
+        // Reading stops at the first file that gives links.
+        let sitemapCandidates = SitemapLocator.candidates(origin: snapshot.origin, robotsText: outcome.robotsText)
+        let robotsSitemaps = Set(SitemapLocator.sitemaps(inRobots: outcome.robotsText ?? ""))
         var sitemapLocs: [String] = []
-        let sitemapResult = await DirectFetcher.fetch(
-            url: sitemapURL,
-            userAgent: userAgents.next(),
-            settings: settings,
-            resolver: resolver,
-            retryLabel: "sitemap.xml",
-            onRetry: { message in
-                outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: message))
-            }
-        )
-        if Task.isCancelled || isHalted { return outcome }
-        switch sitemapResult {
-        case .success(let data, _, let mime, let charset):
-            let usable = mime.contains("xml") || mime.contains("text/plain") || mime.isEmpty
-            if usable {
-                let text = HTMLTextExtractor.decode(data: data, charset: charset)
-                let parsed = SitemapParser.parse(text)
-                if !parsed.sitemaps.isEmpty {
-                    outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "sitemap.xml: index with \(parsed.sitemaps.count) child sitemaps, reading up to 3"))
-                    var childCount = 0
-                    for child in parsed.sitemaps.prefix(3) {
-                        if Task.isCancelled || isHalted { break }
-                        guard let childURL = URL(string: child), let scheme = childURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else { continue }
-                        await pause(requestDelay)
-                        let childResult = await DirectFetcher.fetch(
-                            url: childURL,
-                            userAgent: userAgents.next(),
-                            settings: settings,
-                            resolver: resolver,
-                            retryLabel: "child sitemap",
-                            onRetry: { message in
-                                outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: message))
-                            }
-                        )
-                        if case .success(let childData, _, _, let childCharset) = childResult {
-                            let childText = HTMLTextExtractor.decode(data: childData, charset: childCharset)
-                            sitemapLocs.append(contentsOf: SitemapParser.parse(childText).urls)
-                            childCount += 1
-                        }
-                    }
-                    outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "sitemap.xml: \(sitemapLocs.count) URLs from \(childCount) child sitemaps"))
-                } else {
-                    sitemapLocs = parsed.urls
-                    outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "sitemap.xml: \(sitemapLocs.count) URLs"))
+        var sitemapFound = false
+        var triedNames: [String] = []
+        for sitemapURL in sitemapCandidates {
+            if Task.isCancelled || isHalted { return outcome }
+            let name = sitemapURL.lastPathComponent.isEmpty ? sitemapURL.absoluteString : sitemapURL.lastPathComponent
+            triedNames.append(name)
+            let fromRobots = robotsSitemaps.contains(sitemapURL.absoluteString)
+            let label = fromRobots ? "sitemap \(name) (from robots.txt)" : "sitemap \(name)"
+            await pause(requestDelay)
+            if Task.isCancelled || isHalted { return outcome }
+            let sitemapResult = await DirectFetcher.fetch(
+                url: sitemapURL,
+                userAgent: userAgents.next(),
+                settings: settings,
+                resolver: resolver,
+                retryLabel: label,
+                onRetry: { message in
+                    outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: message))
                 }
-            } else {
-                outcome.logEntries.append(LogEntry(kind: .skip, site: host, message: "sitemap.xml skipped: not XML (Content-Type: \(mime.isEmpty ? "unknown" : mime))"))
+            )
+            if Task.isCancelled || isHalted { return outcome }
+            switch sitemapResult {
+            case .success(let data, _, let mime, let charset):
+                let usable = mime.contains("xml") || mime.contains("text/plain") || mime.isEmpty
+                if usable {
+                    let text = HTMLTextExtractor.decode(data: data, charset: charset)
+                    let parsed = SitemapParser.parseAny(text)
+                    if !parsed.sitemaps.isEmpty {
+                        outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "\(name): index with \(parsed.sitemaps.count) child sitemaps, reading up to 3"))
+                        var childCount = 0
+                        for child in parsed.sitemaps.prefix(3) {
+                            if Task.isCancelled || isHalted { break }
+                            guard let childURL = URL(string: child), let scheme = childURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else { continue }
+                            await pause(requestDelay)
+                            let childResult = await DirectFetcher.fetch(
+                                url: childURL,
+                                userAgent: userAgents.next(),
+                                settings: settings,
+                                resolver: resolver,
+                                retryLabel: "child sitemap",
+                                onRetry: { message in
+                                    outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: message))
+                                }
+                            )
+                            if case .success(let childData, _, _, let childCharset) = childResult {
+                                let childText = HTMLTextExtractor.decode(data: childData, charset: childCharset)
+                                sitemapLocs.append(contentsOf: SitemapParser.parseAny(childText).urls)
+                                childCount += 1
+                            }
+                        }
+                        outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "\(name): \(sitemapLocs.count) URLs from \(childCount) child sitemaps"))
+                        if !sitemapLocs.isEmpty { sitemapFound = true }
+                    } else if !parsed.urls.isEmpty {
+                        sitemapLocs = parsed.urls
+                        outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "\(name): \(sitemapLocs.count) URLs"))
+                        sitemapFound = true
+                    } else {
+                        outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "\(name): no usable URLs"))
+                    }
+                } else {
+                    outcome.logEntries.append(LogEntry(kind: .skip, site: host, message: "\(name) skipped: not XML or text (Content-Type: \(mime.isEmpty ? "unknown" : mime))"))
+                }
+            case .httpError(let status, _):
+                if status == 404 || status == 410 {
+                    // Common for unused names. Logged below when nothing is found.
+                } else {
+                    outcome.logEntries.append(LogEntry(kind: .skip, site: host, message: "\(name): HTTP \(status)"))
+                }
+            case .skipped(let reason):
+                outcome.logEntries.append(LogEntry(kind: .skip, site: host, message: "\(name) skipped: \(reason)"))
+            case .failed(let reason):
+                outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: "\(name) failed: \(reason)"))
             }
-        case .httpError(let status, _):
-            if status == 404 || status == 410 {
-                outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "sitemap.xml: not found"))
-            } else {
-                outcome.logEntries.append(LogEntry(kind: .skip, site: host, message: "sitemap.xml: HTTP \(status)"))
-            }
-        case .skipped(let reason):
-            outcome.logEntries.append(LogEntry(kind: .skip, site: host, message: "sitemap.xml skipped: \(reason)"))
-        case .failed(let reason):
-            outcome.logEntries.append(LogEntry(kind: .warning, site: host, message: "sitemap.xml failed: \(reason)"))
+            if sitemapFound { break }
+        }
+        if !sitemapFound {
+            outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "sitemap: not found (tried \(triedNames.joined(separator: ", "))"))
         }
 
         // Homepage first, then same-site sitemap URLs (depth 1).
@@ -459,7 +489,7 @@ final class CrawlEngine: NSObject {
             let key = candidate.url.absoluteString
             if site.seen.contains(key) { continue }
             site.seen.insert(key)
-            if !refreshExisting && store.contains(url: key) {
+            if candidate.kind == .page && !refreshExisting && store.contains(url: key) {
                 log(.skip, site: site.hostKey, "Already indexed: \(short(key))")
                 continue
             }
@@ -554,7 +584,7 @@ final class CrawlEngine: NSObject {
                         emitProgress()
                         continue
                     }
-                    if !refreshExisting && store.contains(url: candidate.url.absoluteString) {
+                    if candidate.kind == .page && !refreshExisting && store.contains(url: candidate.url.absoluteString) {
                         log(.skip, site: site.hostKey, "Already indexed: \(short(candidate.url.absoluteString))")
                         continue
                     }
@@ -636,7 +666,7 @@ final class CrawlEngine: NSObject {
         request.setValue("en-US,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let task = session.downloadTask(with: request)
-        taskInfos[task.taskIdentifier] = TaskInfo(seedIndex: siteIndex, depth: candidate.depth, url: candidate.url, tempFile: nil, userAgent: userAgent, retries: candidate.retries)
+        taskInfos[task.taskIdentifier] = TaskInfo(seedIndex: siteIndex, depth: candidate.depth, kind: candidate.kind, url: candidate.url, tempFile: nil, userAgent: userAgent, retries: candidate.retries)
         if countAsNew {
             progress.started += 1
             site.started += 1
@@ -841,7 +871,7 @@ extension CrawlEngine: URLSessionDownloadDelegate {
                 log(.warning, site: site.hostKey, "\(urlText) — HTTP \(statusCode), trying again in \(Int(wait)) s (retry \(retryNumber) of \(RetryPolicy.maximumRetries))")
                 scheduleRetry(
                     siteIndex: info.seedIndex,
-                    candidate: Candidate(url: info.url, depth: info.depth, retries: retryNumber),
+                    candidate: Candidate(url: info.url, depth: info.depth, kind: info.kind, retries: retryNumber),
                     userAgent: info.userAgent,
                     after: wait
                 )
@@ -857,6 +887,12 @@ extension CrawlEngine: URLSessionDownloadDelegate {
         }
 
         let mime = (http.mimeType ?? "").lowercased()
+        if info.kind == .script {
+            handleScriptDownload(info: info, site: site, http: http, mime: mime, tempFile: tempFile, task: task, urlText: urlText)
+            emitProgress()
+            pump()
+            return
+        }
         guard mime == "text/html" || mime == "application/xhtml+xml" || mime.isEmpty else {
             site.skipped += 1
             progress.skipped += 1
@@ -940,26 +976,127 @@ extension CrawlEngine: URLSessionDownloadDelegate {
         progress.indexed += 1
         log(.page, site: site.hostKey, "Indexed “\(short(title, limit: 70))” — \(short(finalKey))")
 
+        // Script files on the page can list links that are not in the HTML.
+        enqueueScripts(from: parsed.rawScripts, site: site, baseURL: finalURL, depth: info.depth)
+
         // Discover same-site links for the next depth level.
         if info.depth < maxDepth {
             let links = site.filter.filter(rawLinks: parsed.rawLinks, baseURL: finalURL)
-            // The page cap has no upper limit, so guard the doubling.
-            let doubledCap = progress.cap > Int.max / 2 ? Int.max : progress.cap * 2
-            let frontierLimit = max(60, doubledCap)
-            var added = 0
-            for link in links {
-                if site.frontier.count >= frontierLimit || added >= 80 { break }
-                let key = link.absoluteString
-                if site.seen.contains(key) { continue }
-                site.seen.insert(key)
-                if !refreshExisting && store.contains(url: key) { continue }
-                site.frontier.append(Candidate(url: link, depth: info.depth + 1))
-                added += 1
-            }
+            addPageLinks(links, site: site, depth: info.depth + 1)
         }
 
         emitProgress()
         pump()
+    }
+}
+
+// MARK: - Script and link helpers
+
+private extension CrawlEngine {
+    /// The frontier limit. The page cap has no upper limit, so guard the doubling.
+    func frontierLimit(for cap: Int) -> Int {
+        let doubledCap = cap > Int.max / 2 ? Int.max : cap * 2
+        return max(60, doubledCap)
+    }
+
+    /// Adds same-site page links to the queue, up to 80 per page.
+    func addPageLinks(_ links: [URL], site: CrawlEngine.SiteState, depth: Int) {
+        let limit = frontierLimit(for: progress.cap)
+        var added = 0
+        for link in links {
+            if site.frontier.count >= limit || added >= 80 { break }
+            let key = link.absoluteString
+            if site.seen.contains(key) { continue }
+            site.seen.insert(key)
+            if !refreshExisting && store.contains(url: key) { continue }
+            site.frontier.append(CrawlEngine.Candidate(url: link, depth: depth))
+            added += 1
+        }
+    }
+
+    /// Queues up to 6 same-site script files found on a page. A script is
+    /// read for links; it is not stored in the index.
+    func enqueueScripts(from rawScripts: [String], site: CrawlEngine.SiteState, baseURL: URL, depth: Int) {
+        let limit = frontierLimit(for: progress.cap)
+        var added = 0
+        for raw in rawScripts {
+            if added >= 6 || site.frontier.count >= limit { break }
+            guard let url = LinkFilter.canonicalize(raw, baseURL: baseURL) else { continue }
+            let ext = url.pathExtension.lowercased()
+            guard ext == "js" || ext == "mjs" || ext == "map" else { continue }
+            guard let host = url.host, site.filter.isSameSite(host: host), site.filter.isAllowedByLists(host: host) else { continue }
+            let key = url.absoluteString
+            if site.seen.contains(key) { continue }
+            if !site.seenScripts.insert(key).inserted { continue }
+            site.frontier.append(Candidate(url: url, depth: depth, kind: .script))
+            added += 1
+        }
+    }
+
+    /// Reads a downloaded script or source map and queues new same-site page
+    /// links from it. Scripts are not indexed.
+    func handleScriptDownload(info: TaskInfo, site: SiteState, http: HTTPURLResponse, mime: String, tempFile: URL?, task: URLSessionTask, urlText: String) {
+        guard let tempFile, let data = try? Data(contentsOf: tempFile) else {
+            site.failed += 1
+            progress.failed += 1
+            log(.error, site: site.hostKey, "\(urlText) — download file is missing")
+            return
+        }
+        let maximumBytes = 3_000_000
+        guard data.count <= maximumBytes else {
+            site.skipped += 1
+            progress.skipped += 1
+            log(.skip, site: site.hostKey, "\(urlText) — script too large (\(data.count / 1024) KB), skipped")
+            return
+        }
+        let finalURL = task.currentRequest?.url ?? task.originalRequest?.url ?? info.url
+        guard let host = finalURL.host, site.filter.isSameSite(host: host), site.filter.isAllowedByLists(host: host) else {
+            site.skipped += 1
+            progress.skipped += 1
+            log(.skip, site: site.hostKey, "\(urlText) — redirected off-site to \(short(finalURL.absoluteString)); script not read")
+            return
+        }
+        let ext = finalURL.pathExtension.lowercased()
+        let isMap = ext == "map" || mime.contains("json")
+        let isScript = ext == "js" || ext == "mjs" || mime.contains("javascript") || mime.contains("ecmascript")
+        let isText = mime.contains("text/plain") || mime.isEmpty
+        guard isMap || isScript || isText else {
+            site.skipped += 1
+            progress.skipped += 1
+            log(.skip, site: site.hostKey, "\(urlText) — not a script (\(mime)), skipped")
+            return
+        }
+        let rawLinks: [String]
+        if isMap {
+            rawLinks = ScriptLinkExtractor.links(inSourceMap: data)
+        } else {
+            let text = HTMLTextExtractor.decode(data: data, charset: http.textEncodingName)
+            rawLinks = ScriptLinkExtractor.links(in: text)
+            // Follow a source map named in the script, for example app.js.map.
+            let limit = frontierLimit(for: progress.cap)
+            var maps = 0
+            for rawMap in ScriptLinkExtractor.sourceMapLinks(in: text) {
+                if maps >= 3 || site.frontier.count >= limit { break }
+                guard let mapURL = LinkFilter.canonicalize(rawMap, baseURL: finalURL) else { continue }
+                let mapExt = mapURL.pathExtension.lowercased()
+                guard mapExt == "map" || mapExt == "json" else { continue }
+                guard let mapHost = mapURL.host, site.filter.isSameSite(host: mapHost), site.filter.isAllowedByLists(host: mapHost) else { continue }
+                let mapKey = mapURL.absoluteString
+                if site.seenScripts.insert(mapKey).inserted {
+                    site.frontier.append(Candidate(url: mapURL, depth: info.depth, kind: .script))
+                    maps += 1
+                }
+            }
+        }
+        if info.depth < maxDepth {
+            let links = site.filter.filter(rawLinks: rawLinks, baseURL: finalURL)
+            let before = site.frontier.count
+            addPageLinks(links, site: site, depth: info.depth + 1)
+            let added = site.frontier.count - before
+            if added > 0 {
+                log(.info, site: site.hostKey, "\(urlText) — found \(added) new link\(added == 1 ? "" : "s") in script")
+            }
+        }
     }
 }
 

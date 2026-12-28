@@ -6,12 +6,14 @@ public struct ParsedHTMLPage: Equatable, Sendable {
     public var metaDescription: String
     public var text: String
     public var rawLinks: [String]
+    public var rawScripts: [String]
 
-    public init(title: String = "", metaDescription: String = "", text: String = "", rawLinks: [String] = []) {
+    public init(title: String = "", metaDescription: String = "", text: String = "", rawLinks: [String] = [], rawScripts: [String] = []) {
         self.title = title
         self.metaDescription = metaDescription
         self.text = text
         self.rawLinks = rawLinks
+        self.rawScripts = rawScripts
     }
 }
 
@@ -229,6 +231,7 @@ public enum HTMLTextExtractor {
         var ogDescription = ""
         var text = ""
         var rawLinks: [String] = []
+        var rawScripts: [String] = []
         var inHead = false
         var inTitle = false
         var titleBuffer = ""
@@ -321,8 +324,19 @@ public enum HTMLTextExtractor {
                 idx = tagEnd.map { html.index(after: $0) } ?? end
                 if name.isEmpty { continue }
 
-                // Skip whole containers such as script and style.
+                // Skip whole containers such as script and style. The src of a
+                // script tag is kept so the crawl can read the script for links.
                 if HTMLTextExtractor.skipContainerTags.contains(name) {
+                    if name == "script" {
+                        let attrs = HTMLTextExtractor.parseAttributes(attrString)
+                        if let src = attrs["src"]?.trimmingCharacters(in: .whitespacesAndNewlines), !src.isEmpty {
+                            if let baseURL, let resolved = URL(string: src, relativeTo: baseURL) {
+                                rawScripts.append(resolved.absoluteString)
+                            } else {
+                                rawScripts.append(src)
+                            }
+                        }
+                    }
                     let closing = "</" + name
                     if let closeRange = html.range(of: closing, options: [.caseInsensitive], range: idx..<end) {
                         if let gt = html[closeRange.lowerBound...].firstIndex(of: ">") {
@@ -391,7 +405,8 @@ public enum HTMLTextExtractor {
                 title: finalTitle,
                 metaDescription: metaDescription,
                 text: cleaned,
-                rawLinks: rawLinks
+                rawLinks: rawLinks,
+                rawScripts: rawScripts
             )
         }
 

@@ -20,6 +20,29 @@ public enum SitemapParser {
         return Result(urls: locs, sitemaps: [])
     }
 
+    /// Reads a plain-text sitemap: one URL per line. Lines that are empty,
+    /// start with `#`, or are not http(s) URLs are ignored.
+    public static func parseTextList(_ text: String) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            guard let url = URL(string: line),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = url.host, !host.isEmpty else { continue }
+            if seen.insert(line).inserted { out.append(line) }
+        }
+        return out
+    }
+
+    /// Parses XML, or a plain-text URL list when the text has no XML tags.
+    public static func parseAny(_ text: String) -> Result {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("<") { return parse(trimmed) }
+        return Result(urls: parseTextList(trimmed), sitemaps: [])
+    }
+
     /// Returns the text of every <loc> element in document order.
     static func locValues(in xml: String) -> [String] {
         var out: [String] = []
