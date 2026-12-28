@@ -39,7 +39,7 @@ jobs:
           sips -s format jpeg -s formatOptions 100 "$ICON" --out /tmp/webfind-icon.jpg >/dev/null
           sips -s format png /tmp/webfind-icon.jpg --out "$ICON" >/dev/null
           sips -g pixelWidth -g pixelHeight -g hasAlpha "$ICON"
-          test "$(sips -g hasAlpha "$ICON" | awk '{print $2}')" = "no"
+          sips -g hasAlpha "$ICON" | grep -q "hasAlpha: no"
 
       - name: Generate Xcode project
         run: xcodegen generate
