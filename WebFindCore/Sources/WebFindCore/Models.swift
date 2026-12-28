@@ -136,7 +136,11 @@ public enum UserAgentPreset: String, Codable, CaseIterable, Identifiable, Sendab
 /// All user settings. Stored as JSON in UserDefaults by the app.
 public struct CrawlSettings: Codable, Equatable, Sendable {
     public static let defaultDoHEndpoint = "https://dns.adguard-dns.com/dns-query"
-    public static let maximumPageCap = 200
+    /// Default page cap for one crawl. There is no upper limit: the user can
+    /// type any positive number (the floor is 1).
+    public static let defaultPageCap = 200
+    /// Above this value the screens show a quiet warning that a crawl will take a long time.
+    public static let largePageCapWarning = 200
     public static let maximumDepth = 5
 
     public var pageCap: Int = 200
@@ -153,8 +157,36 @@ public struct CrawlSettings: Codable, Equatable, Sendable {
     public var allowedDomains: [String] = []
     public var blockedDomains: [String] = []
     public var refreshExisting: Bool = false
+    /// How many candidate domain names the "Guess domains from words" mode builds and checks.
+    public var guessCandidateLimit: Int = 200
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case pageCap, maxDepth, delaySeconds, userAgentMode, selectedPreset, customUserAgent
+        case rotationList, dohEnabled, dohEndpoint, allowedDomains, blockedDomains, refreshExisting
+        case guessCandidateLimit
+    }
+
+    /// Decodes saved settings. A key that is missing (for example settings
+    /// saved by an older version of the app) takes its default value.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = CrawlSettings()
+        pageCap = try container.decodeIfPresent(Int.self, forKey: .pageCap) ?? defaults.pageCap
+        maxDepth = try container.decodeIfPresent(Int.self, forKey: .maxDepth) ?? defaults.maxDepth
+        delaySeconds = try container.decodeIfPresent(Double.self, forKey: .delaySeconds) ?? defaults.delaySeconds
+        userAgentMode = try container.decodeIfPresent(UserAgentMode.self, forKey: .userAgentMode) ?? defaults.userAgentMode
+        selectedPreset = try container.decodeIfPresent(UserAgentPreset.self, forKey: .selectedPreset) ?? defaults.selectedPreset
+        customUserAgent = try container.decodeIfPresent(String.self, forKey: .customUserAgent) ?? defaults.customUserAgent
+        rotationList = try container.decodeIfPresent([String].self, forKey: .rotationList) ?? defaults.rotationList
+        dohEnabled = try container.decodeIfPresent(Bool.self, forKey: .dohEnabled) ?? defaults.dohEnabled
+        dohEndpoint = try container.decodeIfPresent(String.self, forKey: .dohEndpoint) ?? defaults.dohEndpoint
+        allowedDomains = try container.decodeIfPresent([String].self, forKey: .allowedDomains) ?? defaults.allowedDomains
+        blockedDomains = try container.decodeIfPresent([String].self, forKey: .blockedDomains) ?? defaults.blockedDomains
+        refreshExisting = try container.decodeIfPresent(Bool.self, forKey: .refreshExisting) ?? defaults.refreshExisting
+        guessCandidateLimit = try container.decodeIfPresent(Int.self, forKey: .guessCandidateLimit) ?? defaults.guessCandidateLimit
+    }
 
     /// The user agent used when mode is `.single`.
     public var singleUserAgent: String {
@@ -168,7 +200,8 @@ public struct CrawlSettings: Codable, Equatable, Sendable {
     /// Returns a copy with values clamped to valid ranges and lists cleaned.
     public func normalized() -> CrawlSettings {
         var copy = self
-        copy.pageCap = min(CrawlSettings.maximumPageCap, max(1, pageCap))
+        copy.pageCap = max(1, pageCap)
+        copy.guessCandidateLimit = min(DomainGuesser.maximumCandidateLimit, max(1, guessCandidateLimit))
         copy.maxDepth = min(CrawlSettings.maximumDepth, max(0, maxDepth))
         copy.delaySeconds = min(30, max(0, delaySeconds))
         copy.customUserAgent = customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)

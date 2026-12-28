@@ -7,7 +7,9 @@ WebFind does **not** use Brave, Google, Bing, or any other search engine, search
 ## Features
 
 - **Search tab**: a search box for any words, up to 200 results, and each result shows the title, the site name, the URL, and a short snippet with the matched words in bold indigo. A tap opens the page in the in-app browser (`SFSafariViewController`). The screen shows how many pages are indexed.
-- **Crawler**: starts at each seed's homepage and also tries its `sitemap.xml`. It follows same-site links to a configurable depth (default 2). It has a hard page cap per crawl (default 200, selectable 1 to 200), a delay between requests (default 1 second, selectable), and allowed and blocked domain lists. It skips non-HTML files (images, PDF, video, and more), paths that `robots.txt` disallows for the chosen user agent, and URLs that are already in the index unless "Re-fetch" is on. For each page it stores the URL, site, title, meta description, visible text, and fetch time.
+- **Crawler**: starts at each seed's homepage and also tries its `sitemap.xml`. It follows same-site links to a configurable depth (default 2). It has a hard page cap per crawl: you type any number from 1, with no upper limit (default 200). A value above 200 shows a quiet warning that the crawl can take a long time. It also has a delay between requests (default 1 second, selectable), and allowed and blocked domain lists. It skips non-HTML files (images, PDF, video, and more), paths that `robots.txt` disallows for the chosen user agent, and URLs that are already in the index unless "Re-fetch" is on. For each page it stores the URL, site, title, meta description, visible text, and fetch time.
+- **Guess domains from words**: type words such as "utah solar". WebFind builds likely domain names (joined, hyphenated, reversed, with "the"/"my" prefixes, across `.com`, `.net`, `.org`, `.io`, `.co`, `.us`), checks each one with the AdGuard DoH resolver only, and adds the ones that resolve to a real site as seeds. It then crawls those seeds with the same crawler rules. A results log shows each candidate: resolved or not, and if resolved, whether it has an HTML title (a real site) or looks parked, empty or for sale. Parked and empty pages are skipped. The candidate limit is yours to set (default 200, maximum 2000). No search engine or outside index is used.
+- **Page cap**: the Crawl tab and the Settings tab both have a "Pages per crawl" field. Type any positive number (floor 1). The default is 200.
 - **Seeds**: a built-in starter list of 50 popular sites (news, reference, forums, shops, tech). You can add a seed by typing a domain or a full link, import a `.txt` file from the Files app (one seed per line), remove any seed, and restore the starter list.
 - **User agent**: presets for Googlebot, Bingbot, Chrome on iPhone, the WebFind crawler, and a free text field for any user agent. Rotate mode uses a list of user agents, one per request. The chosen user agent is sent on every request: pages, `robots.txt`, `sitemap.xml`, and DNS lookups.
 - **DNS over HTTPS**: before each fetch, WebFind resolves the host name with AdGuard DoH (`https://dns.adguard-dns.com/dns-query`, JSON API). Hosts with no address (ad and tracker hosts) are not fetched. Answers are cached in memory for their TTL. The phone's system DNS is not changed. A blocked or failed lookup is shown in the crawl log.
@@ -20,9 +22,10 @@ WebFind does **not** use Brave, Google, Bing, or any other search engine, search
 | Tab | What it does | Main controls |
 | --- | --- | --- |
 | Search | Searches the local index for up to 200 pages that contain all typed words. Shows title, site, URL, and a highlighted snippet. Shows the page count. | Search box, clear button, result list, in-app browser sheet |
-| Crawl | Starts and stops a crawl. Shows progress, per-site status, and the crawl log. | Start crawl, Stop, progress bar, counters (indexed, skipped, failed), per-site rows, log rows |
+| Crawl | Starts and stops a crawl. Shows progress, per-site status, and the crawl log. Has the page cap field and a link to "Guess domains from words". | Start crawl, Stop, Pages per crawl field, Guess domains from words, progress bar, counters (indexed, skipped, failed), per-site rows, log rows |
+| Guess domains from words (on the Crawl tab) | Builds likely domain names from typed words, checks them with AdGuard DoH only, and crawls the ones that resolve to real sites. | Words field, candidate limit field (default 200, max 2000), count of candidates to check, Check domains and crawl real sites, Stop guess, results log |
 | Seeds | Lists all seeds and lets you manage them. | Add seed field, Add, Import `.txt`, swipe to delete, Restore starter seeds, count |
-| Settings | Holds all crawler options. | User agent mode and presets, custom user agent, rotation list, page cap, depth, delay, re-fetch toggle, DoH on/off and endpoint, allowed and blocked domain lists, clear local index |
+| Settings | Holds all crawler options. | User agent mode and presets, custom user agent, rotation list, page cap field (any number from 1, default 200, no upper limit), depth, delay, re-fetch toggle, DoH on/off and endpoint, allowed and blocked domain lists, clear local index |
 
 ## How it works
 
@@ -38,6 +41,21 @@ Each typed word is cleaned to letters and numbers and turned into an FTS5 prefix
 4. For each downloaded page: check the HTTP status, skip non-HTML (by `Content-Type`) and files larger than 3 MB, reject off-site redirects, read the HTML (script, style, noscript, and similar content is removed), then store it with an upsert.
 5. If the page depth is below the maximum, same-site links are added to the queue. Links without `http`/`https`, links with fragment-only or `mailto:`/`javascript:` targets, file links (`.pdf`, `.jpg`, `.mp4`, `.zip`, ...), tracking query parameters (`utm_*`, `fbclid`, `gclid`, ...), other sites, and domains on the blocked list (or not on the allowed list) are removed.
 6. `robots.txt` is applied for the user agent of each request. Crawler user agents use their own group (`Googlebot`, `bingbot`, `WebFindBot`); browser-like user agents use the `*` group.
+
+### Guess domains from words
+
+This mode uses only the app's own logic and the AdGuard DoH resolver. It does not ask a search engine or any outside index.
+
+1. The typed words are cleaned to lower-case ASCII letters and digits. Diacritics are folded (`café` becomes `cafe`), duplicates are dropped, and only the first 8 words are used.
+2. Base names are built, most likely first: joined (`utahsolar`), hyphenated (`utah-solar`), reversed (`solarutah`), reversed and hyphenated (`solar-utah`), then `the` and `my` prefixes on the joined form (`theutahsolar`, `myutahsolar`). For three or more words, word pairs are added in both orders, joined and hyphenated (`utahsolar`, `solarpower`, `utah-power`, ...). For the example "utah solar" this gives 6 base names, and with the 6 TLDs (`.com`, `.net`, `.org`, `.io`, `.co`, `.us`) 36 candidates.
+3. Each base name is combined with each TLD. The list stops at the candidate limit (default 200, allowed 1 to 2000). The screen shows how many candidates will be checked before you start.
+4. Each candidate is checked with `DoHResolver` (AdGuard JSON API). Hosts with no address (NXDOMAIN or blocked) are shown as "Not found". A lookup error is shown as "Lookup failed".
+5. For a host that resolves, WebFind fetches the homepage once with the normal user agent and reads its HTML title.
+   - No HTML title, or a non-HTML page: shown as parked or empty and skipped.
+   - A title that matches the parked-page list (for example "is for sale", "domain is parked", "buy this domain", "under construction", "coming soon", "welcome to nginx", "index of /", "account suspended") is shown as parked or for-sale and skipped.
+   - Any other title: shown as "Real site" with the title. The host is added as a seed and crawled with your normal rules: depth, page cap, delay, user agent, robots.txt and the allowed/blocked lists.
+6. Candidates are checked 4 at a time. The results log lists every candidate in order with its outcome. Stop guess cancels the rest.
+7. When the checks end, WebFind starts a crawl of the new seeds found and shows it on the Crawl tab. Existing seeds are marked "already in your seeds" and are not added twice.
 
 ### User agents
 
@@ -88,9 +106,10 @@ Triggers keep `pages_fts` in sync for inserts, updates, and deletes. Search uses
 ## Project layout
 
 ```
-WebFind/                 SwiftUI app (Search, Crawl, Seeds, Settings)
+WebFind/                 SwiftUI app (Search, Crawl, Guess domains from words, Seeds, Settings)
 WebFindCore/             Swift package: HTML reader, link filter, robots.txt, sitemap reader,
-                         seeds, user agents, DoH resolver and parser, SQLite FTS5 index
+                         seeds, user agents, DoH resolver and parser, domain guesser and
+                         parked-page detector, SQLite FTS5 index
 WebFindCore/Tests/       Unit tests and the FTS end-to-end dry run
 project.yml              XcodeGen project definition
 .github/workflows/       "Build unsigned iOS IPA" workflow
@@ -100,10 +119,10 @@ project.yml              XcodeGen project definition
 
 - **Workflow**: `Build unsigned iOS IPA` in `.github/workflows/build-ipa.yml`. It runs on every push to `main` and on manual dispatch.
 - **Runner**: `macos-15` (free for public repositories).
-- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa`, verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-1`** with the asset **`WebFind.ipa`**.
+- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa`, verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-2`** with the asset **`WebFind.ipa`**. (Release [`ipa-1`](../../releases/tag/ipa-1) stays online for the first version.)
 - **Unsigned check**: the IPA must contain `Payload/WebFind.app/WebFind` for `arm64` only, no `_CodeSignature` folder, no `embedded.mobileprovision`, and `codesign -dv` must report that the app is not signed.
-- **Install**: download `WebFind.ipa` from release [`ipa-1`](../../releases/tag/ipa-1), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
-- **Bundle ID**: `com.frankcontreras.webfind`.
+- **Install**: download `WebFind.ipa` from release [`ipa-2`](../../releases/tag/ipa-2), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
+- **Bundle ID**: `com.frankcontreras.webfind`. Version 1.1.0 (build 2).
 - **Build locally** (macOS with Xcode 16 or newer):
 
 ```sh
@@ -117,14 +136,15 @@ xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
 
 ## Tests
 
-`swift test --package-path WebFindCore` runs 56 tests on the macOS runner:
+`swift test --package-path WebFindCore` runs 66 tests on the macOS runner:
 
 - `HTMLTextExtractorTests`: title, meta description, visible text, script/style removal, entities, links, base tag, malformed HTML, charset decoding.
 - `LinkFilterTests`: URL cleanup, tracking parameters, non-HTML files, same-site subdomains, allowed/blocked lists.
 - `DoHResolverTests`: JSON answer parsing, `0.0.0.0` blocking, NXDOMAIN, A then AAAA, caching and TTL, HTTP and network errors, request URL and headers.
 - `RobotsTxtTests`: group selection (Googlebot, Bingbot, WebFindBot, `*`), wildcards, longest match, Allow ties, query strings.
-- `SitemapAndSeedTests`, `UserAgentsTests`: sitemap and sitemap index parsing, seed normalization and `.txt` import, 50 unique starter seeds, presets, rotation, settings clamping and JSON round trip.
+- `SitemapAndSeedTests`, `UserAgentsTests`: sitemap and sitemap index parsing, seed normalization and `.txt` import, 50 unique starter seeds, presets, rotation, settings cleaning and JSON round trip, page cap kept without an upper limit (5000 and 1,000,000 stay as typed, floor 1), candidate limit clamped to 1 to 2000, old saved settings without the candidate limit still decode.
 - `IndexStoreTests`: an end-to-end dry run of the FTS index with fake pages (single word, prefix, two words, snippets, special characters, upsert refresh, 200 result cap, remove, clear), reopening the database, and diacritics folding.
+- `DomainGuesserTests`, `ParkedPageDetectorTests`: word cleaning, joined/hyphenated/reversed/prefix base names, word pairs, all six TLDs, candidate counts for two to five words, the candidate limit and its 1 to 2000 clamp, candidate URLs that normalize to valid seeds, parked and for-sale titles, and real-site titles that must not be flagged.
 
 ## Honest limits
 
@@ -134,6 +154,8 @@ xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
 - `BGProcessingTask` is best effort. iOS decides when, and if, it runs.
 - A `robots.txt` fetch that fails with a network error is logged, and the crawl continues with all paths allowed for that site.
 - Sitemap indexes read up to 3 child sitemaps per seed, and each seed queues up to 100 same-site sitemap URLs.
+- The page cap has no upper limit, but the crawl speed still depends on the delay between requests. A cap of 5000 with a 1 second delay takes well over an hour, and iOS may pause the app when it is in the background.
+- "Guess domains from words" only tests the name patterns listed above. It does not ask a domain registry, and it does not try other word orders or synonyms. A host counts as a real site when its homepage has an HTML title that is not on the parked-page phrase list. A page that builds its title with JavaScript looks empty to WebFind.
 
 ## Support
 

@@ -124,7 +124,11 @@ final class UserAgentsTests: XCTestCase {
 
     func testSettingsAreClampedAndCleaned() {
         var settings = CrawlSettings()
+        // The page cap has no upper limit. 5000 is kept as typed.
+        XCTAssertEqual(settings.pageCap, 200)
+        XCTAssertEqual(CrawlSettings.defaultPageCap, 200)
         settings.pageCap = 5000
+        settings.guessCandidateLimit = 9999
         settings.maxDepth = 99
         settings.delaySeconds = -3
         settings.allowedDomains = ["https://www.Example.com/x", "example.com"]
@@ -132,7 +136,8 @@ final class UserAgentsTests: XCTestCase {
         settings.dohEndpoint = "  "
         settings.rotationList = []
         let normalized = settings.normalized()
-        XCTAssertEqual(normalized.pageCap, 200)
+        XCTAssertEqual(normalized.pageCap, 5000)
+        XCTAssertEqual(normalized.guessCandidateLimit, 2000)
         XCTAssertEqual(normalized.maxDepth, 5)
         XCTAssertEqual(normalized.delaySeconds, 0)
         XCTAssertEqual(normalized.allowedDomains, ["example.com"])
@@ -140,20 +145,43 @@ final class UserAgentsTests: XCTestCase {
         XCTAssertEqual(normalized.dohEndpoint, CrawlSettings.defaultDoHEndpoint)
         XCTAssertEqual(normalized.rotationList.count, 4)
 
+        // Very big values are kept too, up to the Int limit.
+        settings.pageCap = 1_000_000
+        XCTAssertEqual(settings.normalized().pageCap, 1_000_000)
+
+        // The floor is 1.
         settings.pageCap = 0
         XCTAssertEqual(settings.normalized().pageCap, 1)
+        settings.pageCap = -10
+        XCTAssertEqual(settings.normalized().pageCap, 1)
+        settings.guessCandidateLimit = 0
+        XCTAssertEqual(settings.normalized().guessCandidateLimit, 1)
 
+        settings.pageCap = 5000
+        settings.guessCandidateLimit = 200
+        settings.maxDepth = 3
         settings.delaySeconds = 0.6
         let topUp = CrawlSettings().topUp(base: settings)
-        XCTAssertEqual(topUp.pageCap, 1)
+        XCTAssertEqual(topUp.pageCap, 12)
         XCTAssertEqual(topUp.maxDepth, 1)
         XCTAssertEqual(topUp.delaySeconds, 0.2)
         XCTAssertTrue(topUp.refreshExisting)
     }
 
+    func testOldSettingsWithoutGuessLimitStillDecode() throws {
+        let oldJSON = """
+        {"pageCap":5000,"maxDepth":2,"delaySeconds":1,"userAgentMode":"single","selectedPreset":"webfind","customUserAgent":"","rotationList":["UA"],"dohEnabled":true,"dohEndpoint":"https://dns.adguard-dns.com/dns-query","allowedDomains":[],"blockedDomains":[],"refreshExisting":false}
+        """
+        let decoded = try JSONDecoder().decode(CrawlSettings.self, from: Data(oldJSON.utf8))
+        XCTAssertEqual(decoded.pageCap, 5000)
+        XCTAssertEqual(decoded.guessCandidateLimit, 200)
+        XCTAssertEqual(decoded.rotationList, ["UA"])
+    }
+
     func testSettingsRoundTripThroughJSON() throws {
         var settings = CrawlSettings()
-        settings.pageCap = 75
+        settings.pageCap = 5000
+        settings.guessCandidateLimit = 350
         settings.maxDepth = 3
         settings.delaySeconds = 0.6
         settings.userAgentMode = .rotate

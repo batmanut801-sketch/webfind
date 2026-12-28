@@ -18,6 +18,9 @@ struct SettingsView: View {
                 indexSection
             }
             .navigationTitle("Settings")
+            .onChange(of: model.settings.pageCap) { _, newValue in
+                if newValue < 1 { model.settings.pageCap = 1 }
+            }
             .onAppear {
                 if !draftsLoaded {
                     allowedDraft = model.settings.allowedDomains.joined(separator: "\n")
@@ -107,7 +110,19 @@ struct SettingsView: View {
 
     private var crawlerSection: some View {
         Section {
-            Stepper("Pages per crawl: \(model.settings.pageCap)", value: $model.settings.pageCap, in: 1...CrawlSettings.maximumPageCap)
+            HStack {
+                Text("Pages per crawl")
+                Spacer()
+                TextField("\(CrawlSettings.defaultPageCap)", value: $model.settings.pageCap, format: .number)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 100)
+            }
+            if model.settings.pageCap > CrawlSettings.largePageCapWarning {
+                Text("This is above \(CrawlSettings.largePageCapWarning). With the delay between requests, a big crawl can take a long time.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
             Stepper("Link depth: \(model.settings.maxDepth)", value: $model.settings.maxDepth, in: 0...CrawlSettings.maximumDepth)
             Stepper(value: $model.settings.delaySeconds, in: 0.2...10, step: 0.2) {
                 Text("Delay between requests: \(delayText) s")
@@ -116,7 +131,7 @@ struct SettingsView: View {
         } header: {
             Text("Crawler")
         } footer: {
-            Text("The page cap is a hard limit for one crawl (1 to 200). Depth 0 fetches only each seed's homepage and sitemap pages; depth 2 also follows the links on those pages. Without “Re-fetch”, pages already in the index are skipped.")
+            Text("The page cap is a hard limit for one crawl. Type any number from 1. The default is 200, and there is no upper limit. A big value such as 5000 works, but it takes a long time. Depth 0 fetches only each seed's homepage and sitemap pages; depth 2 also follows the links on those pages. Without “Re-fetch”, pages already in the index are skipped.")
         }
     }
 

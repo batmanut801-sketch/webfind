@@ -17,6 +17,61 @@ final class OnceFlag {
     }
 }
 
+/// One result of the "Guess domains from words" check.
+struct GuessResult: Identifiable, Equatable, Sendable {
+    enum Outcome: Equatable, Sendable {
+        /// DoH gave an address and the homepage has a real HTML title.
+        case realSite(title: String, alreadySeed: Bool)
+        /// DoH gave an address, but the title looks parked or for sale.
+        case parked(title: String)
+        /// DoH gave an address, but the page has no HTML title.
+        case emptyPage
+        /// DoH gave no address (not found or blocked).
+        case noAddress(String)
+        /// The lookup or the homepage fetch did not work.
+        case failed(String)
+    }
+
+    let id: String
+    let host: String
+    let outcome: Outcome
+
+    var isRealSite: Bool {
+        if case .realSite = outcome { return true }
+        return false
+    }
+
+    /// Parked or empty pages are not crawled.
+    var isParked: Bool {
+        switch outcome {
+        case .parked, .emptyPage: return true
+        default: return false
+        }
+    }
+
+    var isResolved: Bool {
+        switch outcome {
+        case .realSite, .parked, .emptyPage: return true
+        case .noAddress, .failed: return false
+        }
+    }
+
+    var statusText: String {
+        switch outcome {
+        case .realSite(let title, let alreadySeed):
+            return alreadySeed ? "Real site (already in your seeds): “\(title)”" : "Real site: “\(title)”"
+        case .parked(let title):
+            return "Parked or for-sale page: “\(title)”"
+        case .emptyPage:
+            return "Resolved, but no HTML title (parked or empty page)"
+        case .noAddress(let reason):
+            return "Not found: \(reason)"
+        case .failed(let reason):
+            return "Lookup failed: \(reason)"
+        }
+    }
+}
+
 /// The app's single source of truth: settings, seeds, the local index, the
 /// crawl state and the crawl log. All UI updates happen on the main actor.
 @MainActor
@@ -36,10 +91,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var progress = CrawlProgress(cap: 200)
     @Published private(set) var lastSummary: String = "No crawl yet. Press Start crawl."
 
+    // Guess domains from words
+    @Published private(set) var guessResults: [GuessResult] = []
+    @Published private(set) var isGuessing: Bool = false
+    @Published private(set) var guessStatus: String = "Type words and press the button to check likely domain names."
+
     let store: IndexStore
 
     private var engine: CrawlEngine?
     private var topUpEngine: CrawlEngine?
+    private var guessTask: Task<Void, Never>?
 
     private static let settingsKey = "webfind.settings.v1"
     private static let seedsKey = "webfind.seeds.v1"
@@ -147,9 +208,14 @@ final class AppModel: ObservableObject {
     // MARK: - Crawl
 
     func startCrawl() {
+        guard !isGuessing else { return }
+        startCrawl(with: seeds, emptyMessage: "No seeds yet. Add seeds in the Seeds tab, then press Start crawl.")
+    }
+
+    private func startCrawl(with seedsToCrawl: [Seed], emptyMessage: String) {
         guard !isCrawling else { return }
-        guard !seeds.isEmpty else {
-            lastSummary = "No seeds yet. Add seeds in the Seeds tab, then press Start crawl."
+        guard !seedsToCrawl.isEmpty else {
+            lastSummary = emptyMessage
             return
         }
         log = []
@@ -158,7 +224,7 @@ final class AppModel: ObservableObject {
         lastSummary = "Crawl is starting…"
         isCrawling = true
 
-        let newEngine = CrawlEngine(settings: settings, seeds: seeds, store: store, backgroundSession: true, label: "main")
+        let newEngine = CrawlEngine(settings: settings, seeds: seedsToCrawl, store: store, backgroundSession: true, label: "main")
         engine = newEngine
         newEngine.onLog = { [weak self] entry in self?.receive(entry) }
         newEngine.onProgress = { [weak self] statuses, progress in self?.receive(statuses: statuses, progress: progress) }
@@ -187,6 +253,138 @@ final class AppModel: ObservableObject {
         lastSummary = summary
         indexCount = store.pageCount()
         engine = nil
+    }
+
+    // MARK: - Guess domains from words
+
+    /// Builds likely domain names from the typed words, checks each one with
+    /// the AdGuard DoH resolver, and crawls the ones that look like real sites.
+    /// No search engine or outside index is used.
+    func startGuess(wordsInput: String) {
+        guard !isCrawling, !isGuessing else { return }
+        let normalized = settings.normalized()
+        let candidates = DomainGuesser.candidates(forWords: wordsInput, limit: normalized.guessCandidateLimit)
+        guard !candidates.isEmpty else {
+            guessStatus = "Type one or more words first, for example utah solar."
+            return
+        }
+        guessResults = []
+        isGuessing = true
+        guessStatus = "Checking \(candidates.count) domain names with AdGuard DoH…"
+        let resolver = DoHResolver(endpoint: normalized.dohEndpoint, isEnabled: true)
+        let userAgents = UserAgentProvider(settings: normalized)
+        let existing = Set(seeds.map(\.url))
+        let total = candidates.count
+
+        guessTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var found: [Seed] = []
+            var index = 0
+            let batchSize = 4
+            while index < total {
+                if Task.isCancelled { break }
+                let batch = Array(candidates[index..<min(index + batchSize, total)])
+                index += batchSize
+                let order = Dictionary(uniqueKeysWithValues: batch.enumerated().map { ($0.element.host, $0.offset) })
+                let results = await withTaskGroup(of: (DomainCandidate, GuessResult).self) { group in
+                    for candidate in batch {
+                        let agent = userAgents.next()
+                        let isExisting = existing.contains(candidate.url)
+                        group.addTask {
+                            let outcome = await Self.checkCandidate(
+                                candidate,
+                                userAgent: agent,
+                                settings: normalized,
+                                resolver: resolver,
+                                isExistingSeed: isExisting
+                            )
+                            return (candidate, GuessResult(id: candidate.host, host: candidate.host, outcome: outcome))
+                        }
+                    }
+                    var collected: [(DomainCandidate, GuessResult)] = []
+                    for await item in group { collected.append(item) }
+                    return collected.sorted { (order[$0.0.host] ?? 0) < (order[$1.0.host] ?? 0) }
+                }
+                if Task.isCancelled { break }
+                for (candidate, result) in results {
+                    guessResults.append(result)
+                    if case .realSite = result.outcome,
+                       !existing.contains(candidate.url),
+                       !found.contains(where: { $0.url == candidate.url }),
+                       let seed = SeedParser.normalize(candidate.url) {
+                        found.append(seed)
+                        addSeed(candidate.url)
+                    }
+                }
+                let checked = min(index, total)
+                let realSoFar = guessResults.filter(\.isRealSite).count
+                guessStatus = "Checking domains with DoH: \(checked) of \(total) done. \(realSoFar) real \(realSoFar == 1 ? "site" : "sites") found so far."
+            }
+
+            let wasCancelled = Task.isCancelled
+            isGuessing = false
+            guessTask = nil
+            let realCount = guessResults.filter(\.isRealSite).count
+            let parkedCount = guessResults.filter(\.isParked).count
+            let otherCount = total - realCount - parkedCount
+            if wasCancelled {
+                guessStatus = "Guess stopped: checked \(guessResults.count) of \(total). \(realCount) real \(realCount == 1 ? "site" : "sites") found."
+                return
+            }
+            var summary = "Done: checked \(total). \(realCount) real \(realCount == 1 ? "site" : "sites"), \(parkedCount) parked or empty, \(otherCount) not found or failed."
+            if found.isEmpty {
+                summary += " No new seeds to crawl."
+                guessStatus = summary
+            } else {
+                summary += " Starting a crawl of \(found.count) new \(found.count == 1 ? "seed" : "seeds"). Follow it on the Crawl tab."
+                guessStatus = summary
+                startCrawl(with: found, emptyMessage: "No seeds to crawl.")
+            }
+        }
+    }
+
+    func stopGuess() {
+        guard isGuessing else { return }
+        guessStatus = "Stopping…"
+        guessTask?.cancel()
+    }
+
+    /// Checks one candidate: DoH first, then the homepage to read its title.
+    nonisolated private static func checkCandidate(
+        _ candidate: DomainCandidate,
+        userAgent: String,
+        settings: CrawlSettings,
+        resolver: DoHResolver,
+        isExistingSeed: Bool
+    ) async -> GuessResult.Outcome {
+        let status = await resolver.resolve(host: candidate.host, userAgent: userAgent)
+        if Task.isCancelled { return .failed("cancelled") }
+        switch status {
+        case .blocked(let reason):
+            return .noAddress(reason)
+        case .failed(let reason):
+            return .failed(reason)
+        case .resolved:
+            guard let url = URL(string: candidate.url) else { return .failed("bad candidate URL") }
+            let fetched = await DirectFetcher.fetch(url: url, userAgent: userAgent, settings: settings, resolver: resolver)
+            if Task.isCancelled { return .failed("cancelled") }
+            switch fetched {
+            case .success(let data, _, let mime, let charset):
+                guard mime.isEmpty || mime.contains("html") else { return .emptyPage }
+                let html = HTMLTextExtractor.decode(data: data, charset: charset)
+                let parsed = HTMLTextExtractor.parse(html)
+                let title = parsed.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if title.isEmpty { return .emptyPage }
+                if ParkedPageDetector.looksParked(title: title) { return .parked(title: title) }
+                return .realSite(title: title, alreadySeed: isExistingSeed)
+            case .httpError(let code, _):
+                return .failed("resolved, but the homepage gave HTTP \(code)")
+            case .skipped(let reason):
+                return .failed(reason)
+            case .failed(let reason):
+                return .failed("resolved, but the homepage fetch failed: \(reason)")
+            }
+        }
     }
 
     // MARK: - Background top-up (BGProcessingTask)

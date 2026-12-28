@@ -864,7 +864,9 @@ extension CrawlEngine: URLSessionDownloadDelegate {
         // Discover same-site links for the next depth level.
         if info.depth < maxDepth {
             let links = site.filter.filter(rawLinks: parsed.rawLinks, baseURL: finalURL)
-            let frontierLimit = max(60, progress.cap * 2)
+            // The page cap has no upper limit, so guard the doubling.
+            let doubledCap = progress.cap > Int.max / 2 ? Int.max : progress.cap * 2
+            let frontierLimit = max(60, doubledCap)
             var added = 0
             for link in links {
                 if site.frontier.count >= frontierLimit || added >= 80 { break }

@@ -8,12 +8,16 @@ struct CrawlView: View {
         NavigationStack {
             List {
                 controlSection
+                guessSection
                 progressSection
                 sitesSection
                 logSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Crawl")
+            .onChange(of: model.settings.pageCap) { _, newValue in
+                if newValue < 1 { model.settings.pageCap = 1 }
+            }
         }
     }
 
@@ -37,7 +41,22 @@ struct CrawlView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.seeds.isEmpty)
+                    .disabled(model.seeds.isEmpty || model.isGuessing)
+                }
+                HStack {
+                    Text("Pages per crawl")
+                        .font(.subheadline)
+                    Spacer()
+                    TextField("\(CrawlSettings.defaultPageCap)", value: $model.settings.pageCap, format: .number)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 90)
+                        .disabled(model.isCrawling || model.isGuessing)
+                }
+                if model.settings.pageCap > CrawlSettings.largePageCapWarning {
+                    Text("Above \(CrawlSettings.largePageCapWarning) pages. With the delay between requests, this crawl can take a long time.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
                 Text(model.lastSummary)
                     .font(.footnote)
@@ -48,6 +67,18 @@ struct CrawlView: View {
             Text("Crawl")
         } footer: {
             Text("WebFind fetches pages in a background URLSession. If you switch apps during a crawl, downloads keep going and the results land when you return. Stop cancels the remaining work.")
+        }
+    }
+
+    private var guessSection: some View {
+        Section {
+            NavigationLink {
+                DomainGuessView()
+            } label: {
+                Label("Guess domains from words", systemImage: "text.magnifyingglass")
+            }
+        } footer: {
+            Text("Type words like “utah solar”. WebFind builds likely domain names, checks them with AdGuard DoH, and crawls the ones that resolve as real sites. No search engine is used.")
         }
     }
 
