@@ -7,7 +7,7 @@ public enum ScriptLinkExtractor {
         pattern: #""(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`"#
     )
     private static let urlRegex = try? NSRegularExpression(
-        pattern: #"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"#
+        pattern: #"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]+"#
     )
     private static let sourceMapRegex = try? NSRegularExpression(
         pattern: #"(?://|/\*)[#@]\s*sourceMappingURL=([^\s*]+)"#
@@ -82,7 +82,7 @@ public enum ScriptLinkExtractor {
 
     private static func cleanedCandidate(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while let last = s.last, ".,;:!?".contains(last) { s.removeLast() }
+        while let last = s.last, ".,;:!?'\"`".contains(last) { s.removeLast() }
         if s.isEmpty || s.count > 300 { return nil }
         if s.contains(" ") || s.contains("\n") || s.contains("\t") { return nil }
         if s.contains("{") || s.contains("}") || s.contains("<") || s.contains(">") || s.contains("\\") { return nil }
