@@ -96,7 +96,8 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
           ls "$APP"
-          test -f "$APP/AppIcon60x60@3x.png"
+          test -f "$APP/AppIcon60x60@2x.png"
+          sips -g pixelWidth -g pixelHeight -g hasAlpha "$APP/AppIcon60x60@2x.png"
 
       - name: Upload IPA as workflow artifact
         uses: actions/upload-artifact@v4
