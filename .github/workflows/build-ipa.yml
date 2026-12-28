@@ -91,17 +91,17 @@ jobs:
           path: WebFind.ipa
           if-no-files-found: error
 
-      - name: Publish release ipa-2 with WebFind.ipa
+      - name: Publish release ipa-3 with WebFind.ipa
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view ipa-2 >/dev/null 2>&1; then
-            echo "Release ipa-2 already exists. WebFind.ipa will be replaced."
+          if gh release view ipa-3 >/dev/null 2>&1; then
+            echo "Release ipa-3 already exists. WebFind.ipa will be replaced."
           else
-            gh release create ipa-2 WebFind.ipa \
-              --title "WebFind ipa-2 (unsigned IPA)" \
+            gh release create ipa-3 WebFind.ipa \
+              --title "WebFind ipa-3 (unsigned IPA)" \
               --notes "Unsigned WebFind.ipa for arm64 devices. It is not signed by Apple or the developer. Sign it yourself with LCSign on your iPhone before you install it."
           fi
-          gh release upload ipa-2 WebFind.ipa --clobber
-          gh release view ipa-2 --json url,assets
+          gh release upload ipa-3 WebFind.ipa --clobber
+          gh release view ipa-3 --json url,assets

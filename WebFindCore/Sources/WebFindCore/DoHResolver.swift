@@ -206,7 +206,16 @@ public final class DoHResolver {
                 (data, response) = try await session.data(for: request)
             }
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                return .failure(QueryError(message: "DoH HTTP \(http.statusCode)"))
+                // Show a short part of the server's text when it gives one.
+                let rawBody = String(data: data, encoding: .utf8) ?? ""
+                let body = rawBody
+                    .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+                    .joined(separator: " ")
+                let shortBody = body.count > 120 ? String(body.prefix(120)) + "…" : body
+                let message = shortBody.isEmpty
+                    ? "DoH HTTP \(http.statusCode)"
+                    : "DoH HTTP \(http.statusCode): \(shortBody)"
+                return .failure(QueryError(message: message))
             }
             let parsed = try DoHResponseParser.parse(data: data, host: host)
             return .success(parsed)

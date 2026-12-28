@@ -135,7 +135,16 @@ public enum UserAgentPreset: String, Codable, CaseIterable, Identifiable, Sendab
 
 /// All user settings. Stored as JSON in UserDefaults by the app.
 public struct CrawlSettings: Codable, Equatable, Sendable {
-    public static let defaultDoHEndpoint = "https://dns.adguard-dns.com/dns-query"
+    /// AdGuard JSON API endpoint. The JSON API lives at `/resolve`. The path
+    /// `/dns-query` only accepts the binary DNS format and answers a JSON-style
+    /// `?name=` request with HTTP 400 ("no 'dns' query parameter found").
+    public static let defaultDoHEndpoint = "https://dns.adguard-dns.com/resolve"
+    /// The old JSON endpoint used by version 1.0.0 and 1.1.0. Saved settings
+    /// with this value are moved to `defaultDoHEndpoint`.
+    public static let legacyDoHEndpoints = [
+        "https://dns.adguard-dns.com/dns-query",
+        "https://dns.adguard.com/dns-query",
+    ]
     /// Default page cap for one crawl. There is no upper limit: the user can
     /// type any positive number (the floor is 1).
     public static let defaultPageCap = 200
@@ -207,6 +216,7 @@ public struct CrawlSettings: Codable, Equatable, Sendable {
         copy.customUserAgent = customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.dohEndpoint = dohEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         if copy.dohEndpoint.isEmpty { copy.dohEndpoint = CrawlSettings.defaultDoHEndpoint }
+        copy.dohEndpoint = CrawlSettings.migratedDoHEndpoint(copy.dohEndpoint)
         copy.allowedDomains = DomainRules.normalizeList(allowedDomains)
         copy.blockedDomains = DomainRules.normalizeList(blockedDomains)
         copy.rotationList = rotationList
@@ -218,6 +228,17 @@ public struct CrawlSettings: Codable, Equatable, Sendable {
                 .map(\.userAgent)
         }
         return copy
+    }
+
+    /// Moves the old AdGuard JSON path (`/dns-query`) to the working `/resolve`
+    /// path. Any other custom endpoint is returned as is.
+    public static func migratedDoHEndpoint(_ endpoint: String) -> String {
+        var cleaned = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasSuffix("/") { cleaned.removeLast() }
+        if legacyDoHEndpoints.contains(cleaned.lowercased()) {
+            return defaultDoHEndpoint
+        }
+        return endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Settings for the small BGProcessingTask top-up crawl.

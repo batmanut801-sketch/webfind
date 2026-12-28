@@ -12,7 +12,7 @@ WebFind does **not** use Brave, Google, Bing, or any other search engine, search
 - **Page cap**: the Crawl tab and the Settings tab both have a "Pages per crawl" field. Type any positive number (floor 1). The default is 200.
 - **Seeds**: a built-in starter list of 50 popular sites (news, reference, forums, shops, tech). You can add a seed by typing a domain or a full link, import a `.txt` file from the Files app (one seed per line), remove any seed, and restore the starter list.
 - **User agent**: presets for Googlebot, Bingbot, Chrome on iPhone, the WebFind crawler, and a free text field for any user agent. Rotate mode uses a list of user agents, one per request. The chosen user agent is sent on every request: pages, `robots.txt`, `sitemap.xml`, and DNS lookups.
-- **DNS over HTTPS**: before each fetch, WebFind resolves the host name with AdGuard DoH (`https://dns.adguard-dns.com/dns-query`, JSON API). Hosts with no address (ad and tracker hosts) are not fetched. Answers are cached in memory for their TTL. The phone's system DNS is not changed. A blocked or failed lookup is shown in the crawl log.
+- **DNS over HTTPS**: before each fetch, WebFind resolves the host name with AdGuard DoH (`https://dns.adguard-dns.com/resolve`, JSON API). Hosts with no address (ad and tracker hosts) are not fetched. Answers are cached in memory for their TTL. The phone's system DNS is not changed. A blocked or failed lookup is shown in the crawl log.
 - **Local index**: SQLite with an FTS5 virtual table inside the app. No third-party dependencies. Search works offline.
 - **Background work**: page downloads use a background `URLSession`, so switching apps mid-crawl keeps downloads going and results land when you return. A `BGProcessingTask` tops up a small batch of seeds when iOS allows it. Progress is honest, and Stop cancels the rest.
 - **Crawl log**: every request result, per-site status, skip reason, DNS result, and error is listed (newest first).
@@ -49,7 +49,7 @@ This mode uses only the app's own logic and the AdGuard DoH resolver. It does no
 1. The typed words are cleaned to lower-case ASCII letters and digits. Diacritics are folded (`café` becomes `cafe`), duplicates are dropped, and only the first 8 words are used.
 2. Base names are built, most likely first: joined (`utahsolar`), hyphenated (`utah-solar`), reversed (`solarutah`), reversed and hyphenated (`solar-utah`), then `the` and `my` prefixes on the joined form (`theutahsolar`, `myutahsolar`). For three or more words, word pairs are added in both orders, joined and hyphenated (`utahsolar`, `solarpower`, `utah-power`, ...). For the example "utah solar" this gives 6 base names, and with the 6 TLDs (`.com`, `.net`, `.org`, `.io`, `.co`, `.us`) 36 candidates.
 3. Each base name is combined with each TLD. The list stops at the candidate limit (default 200, allowed 1 to 2000). The screen shows how many candidates will be checked before you start.
-4. Each candidate is checked with `DoHResolver` (AdGuard JSON API). Hosts with no address (NXDOMAIN or blocked) are shown as "Not found". A lookup error is shown as "Lookup failed".
+4. Each candidate is checked with `DoHResolver` (AdGuard JSON API at `/resolve`). Hosts with no address (NXDOMAIN or blocked) are shown as "Not found". A lookup error is shown as "Lookup failed".
 5. For a host that resolves, WebFind fetches the homepage once with the normal user agent and reads its HTML title.
    - No HTML title, or a non-HTML page: shown as parked or empty and skipped.
    - A title that matches the parked-page list (for example "is for sale", "domain is parked", "buy this domain", "under construction", "coming soon", "welcome to nginx", "index of /", "account suspended") is shown as parked or for-sale and skipped.
@@ -70,6 +70,10 @@ This mode uses only the app's own logic and the AdGuard DoH resolver. It does no
 ### DNS over HTTPS
 
 `DoHResolver` sends `GET <endpoint>?name=<host>&type=A` with `Accept: application/dns-json` and the current user agent. If there is no `A` answer, it asks for `AAAA`. AdGuard returns `0.0.0.0` or `::` (or NXDOMAIN) for blocked hosts. A host with no usable address is **not fetched**, and the log shows "DoH gave no address". An answer is cached in memory for its TTL (clamped to 30 to 3600 seconds). A network or HTTP error is reported as a failed lookup in the log, and the crawl continues with the next link.
+
+The default endpoint is `https://dns.adguard-dns.com/resolve`. Version 1.0.0 and 1.1.0 used `https://dns.adguard-dns.com/dns-query` for the same JSON request. AdGuard changed that path: `/dns-query` now accepts only the binary DNS format and answers a `?name=` request with HTTP 400 ("no 'dns' query parameter found"). Saved settings with the old AdGuard path are moved to `/resolve` automatically. If you typed another custom endpoint, it is kept as is.
+
+When the DoH server sends an HTTP error code, the log shows the code and a short piece of the server's text, for example `Lookup failed: DoH HTTP 400: no 'dns' query parameter found`.
 
 WebFind does not change the phone's DNS settings. After a host passes the DoH check, the page request itself is made by iOS `URLSession` to the original host name.
 
@@ -119,10 +123,10 @@ project.yml              XcodeGen project definition
 
 - **Workflow**: `Build unsigned iOS IPA` in `.github/workflows/build-ipa.yml`. It runs on every push to `main` and on manual dispatch.
 - **Runner**: `macos-15` (free for public repositories).
-- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa`, verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-2`** with the asset **`WebFind.ipa`**. (Release [`ipa-1`](../../releases/tag/ipa-1) stays online for the first version.)
+- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa`, verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-3`** with the asset **`WebFind.ipa`**. (Releases [`ipa-1`](../../releases/tag/ipa-1) and [`ipa-2`](../../releases/tag/ipa-2) stay online for the older versions.)
 - **Unsigned check**: the IPA must contain `Payload/WebFind.app/WebFind` for `arm64` only, no `_CodeSignature` folder, no `embedded.mobileprovision`, and `codesign -dv` must report that the app is not signed.
-- **Install**: download `WebFind.ipa` from release [`ipa-2`](../../releases/tag/ipa-2), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
-- **Bundle ID**: `com.frankcontreras.webfind`. Version 1.1.0 (build 2).
+- **Install**: download `WebFind.ipa` from release [`ipa-3`](../../releases/tag/ipa-3), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
+- **Bundle ID**: `com.frankcontreras.webfind`. Version 1.1.1 (build 3).
 - **Build locally** (macOS with Xcode 16 or newer):
 
 ```sh
@@ -136,13 +140,13 @@ xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
 
 ## Tests
 
-`swift test --package-path WebFindCore` runs 66 tests on the macOS runner:
+`swift test --package-path WebFindCore` runs 69 tests on the macOS runner:
 
 - `HTMLTextExtractorTests`: title, meta description, visible text, script/style removal, entities, links, base tag, malformed HTML, charset decoding.
 - `LinkFilterTests`: URL cleanup, tracking parameters, non-HTML files, same-site subdomains, allowed/blocked lists.
-- `DoHResolverTests`: JSON answer parsing, `0.0.0.0` blocking, NXDOMAIN, A then AAAA, caching and TTL, HTTP and network errors, request URL and headers.
+- `DoHResolverTests`: JSON answer parsing, `0.0.0.0` blocking, NXDOMAIN, A then AAAA, caching and TTL, HTTP and network errors (HTTP code plus a short server text in the message), request URL and headers (`/resolve` by default).
 - `RobotsTxtTests`: group selection (Googlebot, Bingbot, WebFindBot, `*`), wildcards, longest match, Allow ties, query strings.
-- `SitemapAndSeedTests`, `UserAgentsTests`: sitemap and sitemap index parsing, seed normalization and `.txt` import, 50 unique starter seeds, presets, rotation, settings cleaning and JSON round trip, page cap kept without an upper limit (5000 and 1,000,000 stay as typed, floor 1), candidate limit clamped to 1 to 2000, old saved settings without the candidate limit still decode.
+- `SitemapAndSeedTests`, `UserAgentsTests`: sitemap and sitemap index parsing, seed normalization and `.txt` import, 50 unique starter seeds, presets, rotation, settings cleaning and JSON round trip, page cap kept without an upper limit (5000 and 1,000,000 stay as typed, floor 1), candidate limit clamped to 1 to 2000, old saved settings without the candidate limit still decode, and old AdGuard `/dns-query` endpoints move to `/resolve` while other custom endpoints stay as typed.
 - `IndexStoreTests`: an end-to-end dry run of the FTS index with fake pages (single word, prefix, two words, snippets, special characters, upsert refresh, 200 result cap, remove, clear), reopening the database, and diacritics folding.
 - `DomainGuesserTests`, `ParkedPageDetectorTests`: word cleaning, joined/hyphenated/reversed/prefix base names, word pairs, all six TLDs, candidate counts for two to five words, the candidate limit and its 1 to 2000 clamp, candidate URLs that normalize to valid seeds, parked and for-sale titles, and real-site titles that must not be flagged.
 

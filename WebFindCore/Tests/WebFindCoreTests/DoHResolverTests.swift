@@ -61,7 +61,7 @@ private final class RequestLog {
 }
 
 private func jsonResponse(_ json: String, for request: URLRequest, status: Int = 200) -> (Data, URLResponse) {
-    let url = request.url ?? URL(string: "https://dns.adguard-dns.com/dns-query")!
+    let url = request.url ?? URL(string: "https://dns.adguard-dns.com/resolve")!
     let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/dns-json"])!
     return (Data(json.utf8), response)
 }
@@ -149,7 +149,7 @@ final class DoHResolverTests: XCTestCase {
         let request = requests.all.first
         XCTAssertNotNil(request)
         let url = request?.url?.absoluteString ?? ""
-        XCTAssertTrue(url.hasPrefix("https://dns.adguard-dns.com/dns-query?"), url)
+        XCTAssertTrue(url.hasPrefix("https://dns.adguard-dns.com/resolve?"), url)
         XCTAssertTrue(url.contains("name=example.com"), url)
         XCTAssertTrue(url.contains("type=A"), url)
         XCTAssertEqual(request?.value(forHTTPHeaderField: "Accept"), "application/dns-json")
@@ -225,9 +225,29 @@ final class DoHResolverTests: XCTestCase {
             }
         )
         let status = await resolver.resolve(host: "example.com")
-        XCTAssertEqual(status, .failed("DoH HTTP 500"))
+        XCTAssertEqual(status, .failed("DoH HTTP 500: server error"))
         // An A lookup that fails must not be followed by an AAAA lookup.
         XCTAssertEqual(counter.value, 1)
+    }
+
+    func testHTTPErrorWithoutBodyShowsOnlyTheStatus() async {
+        let resolver = DoHResolver(
+            transport: { request in
+                jsonResponse("", for: request, status: 400)
+            }
+        )
+        let status = await resolver.resolve(host: "example.com")
+        XCTAssertEqual(status, .failed("DoH HTTP 400"))
+    }
+
+    func testHTTPErrorBodyIsTrimmedToASingleShortLine() async {
+        let resolver = DoHResolver(
+            transport: { request in
+                jsonResponse("no 'dns' query parameter found\n", for: request, status: 400)
+            }
+        )
+        let status = await resolver.resolve(host: "movies.com")
+        XCTAssertEqual(status, .failed("DoH HTTP 400: no 'dns' query parameter found"))
     }
 
     func testInvalidJSONIsReportedAsFailed() async {

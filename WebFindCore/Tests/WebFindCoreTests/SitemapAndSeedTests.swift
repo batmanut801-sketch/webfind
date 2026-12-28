@@ -176,6 +176,30 @@ final class UserAgentsTests: XCTestCase {
         XCTAssertEqual(decoded.pageCap, 5000)
         XCTAssertEqual(decoded.guessCandidateLimit, 200)
         XCTAssertEqual(decoded.rotationList, ["UA"])
+        // The old AdGuard JSON path (`/dns-query`) now gives HTTP 400 and is moved to `/resolve`.
+        XCTAssertEqual(decoded.dohEndpoint, "https://dns.adguard-dns.com/dns-query")
+        XCTAssertEqual(decoded.normalized().dohEndpoint, CrawlSettings.defaultDoHEndpoint)
+        XCTAssertEqual(CrawlSettings.defaultDoHEndpoint, "https://dns.adguard-dns.com/resolve")
+    }
+
+    func testLegacyAdGuardEndpointsAreMigrated() {
+        XCTAssertEqual(
+            CrawlSettings.migratedDoHEndpoint("https://dns.adguard-dns.com/dns-query"),
+            "https://dns.adguard-dns.com/resolve"
+        )
+        XCTAssertEqual(
+            CrawlSettings.migratedDoHEndpoint("https://dns.adguard.com/dns-query/"),
+            "https://dns.adguard-dns.com/resolve"
+        )
+        // Other endpoints are kept as typed.
+        XCTAssertEqual(
+            CrawlSettings.migratedDoHEndpoint("https://dns.example.com/dns-query"),
+            "https://dns.example.com/dns-query"
+        )
+        XCTAssertEqual(
+            CrawlSettings.migratedDoHEndpoint("https://dns.adguard-dns.com/resolve"),
+            "https://dns.adguard-dns.com/resolve"
+        )
     }
 
     func testSettingsRoundTripThroughJSON() throws {
