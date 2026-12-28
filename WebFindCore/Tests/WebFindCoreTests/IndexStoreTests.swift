@@ -163,6 +163,58 @@ final class IndexStoreTests: XCTestCase {
         XCTAssertEqual(store.search("creme brulee").count, 1)
     }
 
+    func testSiteSummariesAndPagesBySite() throws {
+        let store = try IndexStore(path: ":memory:")
+        try store.upsert(IndexedPage(url: "https://example.com/b", site: "example.com", title: "B", text: "beta", fetchedAt: Date(timeIntervalSince1970: 1_700_000_000)))
+        try store.upsert(IndexedPage(url: "https://example.com/a", site: "example.com", title: "A", text: "alpha", fetchedAt: Date(timeIntervalSince1970: 1_700_000_500)))
+        try store.upsert(IndexedPage(url: "https://news.example.org/space", site: "news.example.org", title: "Space", text: "gamma", fetchedAt: Date(timeIntervalSince1970: 1_700_000_900)))
+
+        // The site with more pages comes first; newest fetch time is kept.
+        let sites = store.siteSummaries()
+        XCTAssertEqual(sites.map(\.site), ["example.com", "news.example.org"])
+        XCTAssertEqual(sites.first?.pageCount, 2)
+        XCTAssertEqual(sites.first?.lastFetchedAt, Date(timeIntervalSince1970: 1_700_000_500))
+        XCTAssertEqual(sites.last?.pageCount, 1)
+
+        // Pages of one site are sorted by URL and do not include other sites.
+        let pages = store.pages(inSite: "example.com")
+        XCTAssertEqual(pages.map(\.url), ["https://example.com/a", "https://example.com/b"])
+        XCTAssertEqual(pages.first?.displayTitle, "A")
+        XCTAssertTrue(pages.allSatisfy { $0.site == "example.com" })
+
+        // An empty title shows the URL.
+        try store.upsert(IndexedPage(url: "https://example.com/untitled", site: "example.com", title: "", text: "delta"))
+        let untitled = store.pages(inSite: "example.com").first { $0.url.hasSuffix("/untitled") }
+        XCTAssertEqual(untitled?.displayTitle, "https://example.com/untitled")
+    }
+
+    func testRemoveSiteAndSinglePageKeepSearchInSync() throws {
+        let store = try IndexStore(path: ":memory:")
+        try store.upsert(IndexedPage(url: "https://example.com/a", site: "example.com", title: "Alpha page", text: "alpha words here"))
+        try store.upsert(IndexedPage(url: "https://example.com/b", site: "example.com", title: "Beta page", text: "beta words here"))
+        try store.upsert(IndexedPage(url: "https://other.example.org/c", site: "other.example.org", title: "Other page", text: "gamma words here"))
+
+        // Delete one page.
+        try store.remove(url: "https://example.com/a")
+        XCTAssertEqual(store.pageCount(), 2)
+        XCTAssertTrue(store.search("alpha").isEmpty)
+        XCTAssertEqual(store.search("beta").count, 1)
+        XCTAssertEqual(store.pages(inSite: "example.com").map(\.url), ["https://example.com/b"])
+
+        // Delete the rest of the site.
+        let removed = try store.removeAll(inSite: "example.com")
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(store.pageCount(), 1)
+        XCTAssertTrue(store.search("beta").isEmpty)
+        XCTAssertTrue(store.pages(inSite: "example.com").isEmpty)
+        XCTAssertEqual(store.search("gamma").count, 1, "Other sites must stay in the index")
+        XCTAssertEqual(store.siteSummaries().map(\.site), ["other.example.org"])
+
+        // Deleting a site that is not in the index removes nothing.
+        XCTAssertEqual(try store.removeAll(inSite: "missing.example.com"), 0)
+        XCTAssertEqual(store.pageCount(), 1)
+    }
+
     func testSearchTokens() {
         XCTAssertEqual(SearchQuery.tokens(from: "  Hello, WORLD!! hello 42 "), ["hello", "world", "42"])
         XCTAssertEqual(SearchQuery.tokens(from: "caf\u{00E9} na\u{00EF}ve"), ["caf\u{00E9}", "na\u{00EF}ve"])

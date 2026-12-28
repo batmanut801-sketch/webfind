@@ -1,10 +1,8 @@
 import SwiftUI
-import UIKit
 import WebFindCore
 
 struct CrawlView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var exportItem: LogExportItem?
 
     var body: some View {
         NavigationStack {
@@ -19,9 +17,6 @@ struct CrawlView: View {
             .navigationTitle("Crawl")
             .onChange(of: model.settings.pageCap) { _, newValue in
                 if newValue < 1 { model.settings.pageCap = 1 }
-            }
-            .sheet(item: $exportItem) { item in
-                ShareSheet(url: item.url)
             }
         }
     }
@@ -133,7 +128,7 @@ struct CrawlView: View {
     }
 
     private var logSection: some View {
-        Section {
+        Section("Crawl log") {
             if model.log.isEmpty {
                 Text("Messages from the crawler appear here: indexed pages, skipped links, DNS results and errors. Newest first.")
                     .font(.footnote)
@@ -143,65 +138,8 @@ struct CrawlView: View {
                     LogRow(entry: entry)
                 }
             }
-        } header: {
-            HStack {
-                Text("Crawl log")
-                Spacer()
-                Button {
-                    if let url = exportLog() {
-                        exportItem = LogExportItem(url: url)
-                    }
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                        .font(.footnote)
-                }
-                .buttonStyle(.borderless)
-                .disabled(model.log.isEmpty)
-                .accessibilityLabel("Export crawl log")
-            }
-        } footer: {
-            if !model.log.isEmpty {
-                Text("Export saves the whole log as a text (.txt) file. In the share sheet you can save it to Files, send it, or copy it.")
-            }
         }
     }
-
-    /// Writes the whole crawl log to a plain text file in the temporary
-    /// folder and returns its URL, so the share sheet can save or send it.
-    private func exportLog() -> URL? {
-        let entries = model.log.map { entry in
-            LogExportEntry(
-                dateText: Self.logDateFormatter.string(from: entry.date),
-                kind: entry.kind.exportLabel,
-                site: entry.site,
-                message: entry.message
-            )
-        }
-        let now = Date()
-        let text = LogExporter.text(entries: entries, exportedAt: Self.logDateFormatter.string(from: now))
-        let name = "WebFind Crawl Log \(Self.fileDateFormatter.string(from: now)).txt"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        do {
-            try text.write(to: url, atomically: true, encoding: .utf8)
-            return url
-        } catch {
-            return nil
-        }
-    }
-
-    private static let logDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter
-    }()
-
-    private static let fileDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
-        return formatter
-    }()
 
     private func countLabel(_ title: String, _ value: Int, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -275,38 +213,7 @@ struct LogRow: View {
     }
 }
 
-/// The file shown in the share sheet after Export.
-struct LogExportItem: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-/// Presents the iOS share sheet for one file.
-struct ShareSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-}
-
 extension LogKind {
-    /// Short label used in the exported text file.
-    var exportLabel: String {
-        switch self {
-        case .info: return "info"
-        case .page: return "indexed"
-        case .skip: return "skip"
-        case .dns: return "dns"
-        case .warning: return "warning"
-        case .error: return "error"
-        case .done: return "done"
-        case .stop: return "stop"
-        }
-    }
-
     var symbol: String {
         switch self {
         case .info: return "info.circle"

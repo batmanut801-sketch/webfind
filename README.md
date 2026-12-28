@@ -14,6 +14,7 @@ WebFind does **not** use Brave, Google, Bing, or any other search engine, search
 - **User agent**: presets for Googlebot, Bingbot, Chrome on iPhone, the WebFind crawler, and a free text field for any user agent. Rotate mode uses a list of user agents, one per request. The chosen user agent is sent on every request: pages, `robots.txt`, `sitemap.xml`, and DNS lookups.
 - **DNS over HTTPS**: before each fetch, WebFind resolves the host name with AdGuard DoH (`https://dns.adguard-dns.com/resolve`, JSON API). Hosts with no address (ad and tracker hosts) are not fetched. Answers are cached in memory for their TTL. The phone's system DNS is not changed. A blocked or failed lookup is shown in the crawl log.
 - **Local index**: SQLite with an FTS5 virtual table inside the app. No third-party dependencies. Search works offline.
+- **Indexed pages by site**: Settings has an "Indexed pages by site" screen. It lists every site in the index with its page count and the fetch time of its newest page. Tap a site to see its pages. There you can open a page, swipe left on a page to delete it, delete all pages of the site (with a confirm dialog), or crawl the site again. Crawl this site again uses Re-fetch on, so pages already in the index are updated. If the site is not a seed yet, it is added to your seeds.
 - **Background work**: page downloads use a background `URLSession`, so switching apps mid-crawl keeps downloads going and results land when you return. A `BGProcessingTask` tops up a small batch of seeds when iOS allows it. Progress is honest, and Stop cancels the rest.
 - **Crawl log**: every request result, per-site status, skip reason, DNS result, and error is listed (newest first). The **Export** button in the Crawl log header writes the whole log to a text (`.txt`) file and opens the iOS share sheet, so you can save it to Files, send it, or copy it. Each entry in the file is one line: date and time, kind (for example `indexed`, `warning`, `error`), site, and message. The file has a short header with the export time and the entry count.
 - **App icon**: WebFind has its own icon: a white magnifying glass with a small globe in the lens on an indigo-to-violet square. The 1024×1024 icon is drawn by `scripts/MakeIcon.swift` with CoreGraphics during the build. The workflow turns it into a PNG with `sips` and checks that it has no alpha channel. No outside image files are needed.
@@ -26,7 +27,8 @@ WebFind does **not** use Brave, Google, Bing, or any other search engine, search
 | Crawl | Starts and stops a crawl. Shows progress, per-site status, and the crawl log. Has the page cap field and a link to "Guess domains from words". | Start crawl, Stop, Pages per crawl field, Guess domains from words, progress bar, counters (indexed, skipped, failed), per-site rows, log rows, Export (saves the log as a .txt file) |
 | Guess domains from words (on the Crawl tab) | Builds likely domain names from typed words, checks them with AdGuard DoH only, and crawls the ones that resolve to real sites. | Words field, Custom domain endings field (optional, up to 20), candidate limit field (default 200, max 2000), count of candidates to check, Check domains and crawl real sites, Stop guess, results log |
 | Seeds | Lists all seeds and lets you manage them. | Add seed field, Add, Import `.txt`, swipe to delete, Restore starter seeds, count |
-| Settings | Holds all crawler options. | User agent mode and presets, custom user agent, rotation list, page cap field (any number from 1, default 200, no upper limit), depth, delay, re-fetch toggle, DoH on/off and endpoint, allowed and blocked domain lists, clear local index |
+| Settings | Holds all crawler options and opens the index browser. | User agent mode and presets, custom user agent, rotation list, page cap field (any number from 1, default 200, no upper limit), depth, delay, re-fetch toggle, DoH on/off and endpoint, allowed and blocked domain lists, pages indexed, Indexed pages by site, clear local index |
+| Indexed pages by site (on the Settings tab) | Lists every site in the local index, then the pages of the chosen site. | Sites list with page counts, pages list, tap a page to open it, swipe to delete one page, Crawl this site again, Delete all pages from this site (with confirm dialog) |
 
 ## How it works
 
@@ -111,7 +113,7 @@ Triggers keep `pages_fts` in sync for inserts, updates, and deletes. Search uses
 ## Project layout
 
 ```
-WebFind/                 SwiftUI app (Search, Crawl, Guess domains from words, Seeds, Settings)
+WebFind/                 SwiftUI app (Search, Crawl, Guess domains from words, Seeds, Settings, Indexed pages)
 WebFindCore/             Swift package: HTML reader, link filter, robots.txt, sitemap reader,
                          seeds, user agents, DoH resolver and parser, domain guesser and
                          parked-page detector, SQLite FTS5 index
@@ -125,10 +127,10 @@ project.yml              XcodeGen project definition
 
 - **Workflow**: `Build unsigned iOS IPA` in `.github/workflows/build-ipa.yml`. It runs on every push to `main` and on manual dispatch.
 - **Runner**: `macos-15` (free for public repositories).
-- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, draw the app icon with `swift scripts/MakeIcon.swift` into `WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` and turn it into a PNG without alpha with `sips`, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa` (with the compiled icon files), verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-5`** with the asset **`WebFind.ipa`**. (Releases [`ipa-1`](../../releases/tag/ipa-1), [`ipa-2`](../../releases/tag/ipa-2), [`ipa-3`](../../releases/tag/ipa-3) and [`ipa-4`](../../releases/tag/ipa-4) stay online for the older versions.)
+- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, draw the app icon with `swift scripts/MakeIcon.swift` into `WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` and turn it into a PNG without alpha with `sips`, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa` (with the compiled icon files), verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-6`** with the asset **`WebFind.ipa`**. (Releases [`ipa-1`](../../releases/tag/ipa-1), [`ipa-2`](../../releases/tag/ipa-2), [`ipa-3`](../../releases/tag/ipa-3), [`ipa-4`](../../releases/tag/ipa-4) and [`ipa-5`](../../releases/tag/ipa-5) stay online for the older versions.)
 - **Unsigned check**: the IPA must contain `Payload/WebFind.app/WebFind` for `arm64` only, the app icon files (`AppIcon60x60@2x.png`), no `_CodeSignature` folder, no `embedded.mobileprovision`, and `codesign -dv` must report that the app is not signed.
-- **Install**: download `WebFind.ipa` from release [`ipa-5`](../../releases/tag/ipa-5), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
-- **Bundle ID**: `com.frankcontreras.webfind`. Version 1.3.0 (build 5).
+- **Install**: download `WebFind.ipa` from release [`ipa-6`](../../releases/tag/ipa-6), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
+- **Bundle ID**: `com.frankcontreras.webfind`. Version 1.4.0 (build 6).
 - **Build locally** (macOS with Xcode 16 or newer):
 
 ```sh
@@ -146,14 +148,14 @@ xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
 
 ## Tests
 
-`swift test --package-path WebFindCore` runs 76 tests on the macOS runner:
+`swift test --package-path WebFindCore` runs 79 tests on the macOS runner:
 
 - `HTMLTextExtractorTests`: title, meta description, visible text, script/style removal, entities, links, base tag, malformed HTML, charset decoding.
 - `LinkFilterTests`: URL cleanup, tracking parameters, non-HTML files, same-site subdomains, allowed/blocked lists.
 - `DoHResolverTests`: JSON answer parsing, `0.0.0.0` blocking, NXDOMAIN, A then AAAA, caching and TTL, HTTP and network errors (HTTP code plus a short server text in the message), request URL and headers (`/resolve` by default).
 - `RobotsTxtTests`: group selection (Googlebot, Bingbot, WebFindBot, `*`), wildcards, longest match, Allow ties, query strings.
 - `SitemapAndSeedTests`, `UserAgentsTests`: sitemap and sitemap index parsing, seed normalization and `.txt` import, 50 unique starter seeds, presets, rotation, settings cleaning and JSON round trip, page cap kept without an upper limit (5000 and 1,000,000 stay as typed, floor 1), candidate limit clamped to 1 to 2000, old saved settings without the candidate limit still decode, old AdGuard `/dns-query` endpoints move to `/resolve` while other custom endpoints stay as typed, and custom domain endings are cleaned (leading dots removed, built-ins and duplicates dropped).
-- `IndexStoreTests`: an end-to-end dry run of the FTS index with fake pages (single word, prefix, two words, snippets, special characters, upsert refresh, 200 result cap, remove, clear), reopening the database, and diacritics folding.
+- `IndexStoreTests`: an end-to-end dry run of the FTS index with fake pages (single word, prefix, two words, snippets, special characters, upsert refresh, 200 result cap, remove, clear), reopening the database, diacritics folding, site summaries (page counts, newest fetch time, order), pages of one site sorted by URL, and removing one page or all pages of a site while the search index stays in sync.
 - `LogExportTests`: the exported crawl log text: header lines and entry count, newest entry first, one line per entry even when a message has line breaks, empty site shown as `-`, and an empty log.
 - `DomainGuesserTests`, `ParkedPageDetectorTests`: word cleaning, joined/hyphenated/reversed/prefix base names, word pairs, all six TLDs, candidate counts for two to five words, the candidate limit and its 1 to 2000 clamp, custom domain endings (cleaning, invalid entries, the 20-ending cap, list parsing, candidates with `.ai` and `co.uk` after the built-in endings), candidate URLs that normalize to valid seeds, parked and for-sale titles, and real-site titles that must not be flagged.
 

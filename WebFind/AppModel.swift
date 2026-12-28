@@ -85,6 +85,7 @@ final class AppModel: ObservableObject {
         didSet { persistSeeds() }
     }
     @Published private(set) var indexCount: Int = 0
+    @Published private(set) var indexedSites: [SiteIndexSummary] = []
     @Published private(set) var isCrawling: Bool = false
     @Published private(set) var statuses: [SiteCrawlStatus] = []
     @Published private(set) var log: [LogEntry] = []
@@ -129,6 +130,7 @@ final class AppModel: ObservableObject {
         }
         let count = store.pageCount()
         indexCount = count
+        indexedSites = store.siteSummaries()
         // didSet does not run during init. Write the defaults once here.
         persistSettings()
         persistSeeds()
@@ -153,6 +155,8 @@ final class AppModel: ObservableObject {
     func refreshIndexCount() {
         let count = store.pageCount()
         if count != indexCount { indexCount = count }
+        let sites = store.siteSummaries()
+        if sites != indexedSites { indexedSites = sites }
     }
 
     func search(_ query: String) -> [SearchResult] {
@@ -162,7 +166,65 @@ final class AppModel: ObservableObject {
     func clearIndex() {
         guard !isCrawling else { return }
         try? store.clear()
-        indexCount = store.pageCount()
+        refreshIndexCount()
+    }
+
+    // MARK: - Index browser
+
+    /// All pages of one site, sorted by URL.
+    func pages(inSite site: String) -> [IndexedPageSummary] {
+        store.pages(inSite: site)
+    }
+
+    /// Deletes one page from the index. Returns false when a crawl is running
+    /// or the delete failed.
+    @discardableResult
+    func deleteIndexedPage(url: String) -> Bool {
+        guard !isCrawling else { return false }
+        do {
+            try store.remove(url: url)
+            refreshIndexCount()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Deletes every page of one site from the index. Returns how many pages
+    /// were removed, or nil when a crawl is running or the delete failed.
+    @discardableResult
+    func deleteIndexedSite(_ site: String) -> Int? {
+        guard !isCrawling else { return nil }
+        do {
+            let removed = try store.removeAll(inSite: site)
+            refreshIndexCount()
+            return removed
+        } catch {
+            return nil
+        }
+    }
+
+    /// Crawls one site again. The site is added as a seed when it is not in the
+    /// seed list yet. This crawl has Re-fetch on, so pages already in the index
+    /// are fetched again. Returns a short status message for the screen.
+    func crawlSiteAgain(_ site: String) -> String {
+        guard !isCrawling, !isGuessing else {
+            return "A crawl or domain guess is running. Stop it first, then try again."
+        }
+        let target = site.lowercased()
+        var seed = seeds.first { $0.host == target || $0.displayName == target }
+        if seed == nil {
+            guard let newSeed = SeedParser.normalize("https://\(site)") else {
+                return "“\(site)” is not a valid domain name, so WebFind cannot crawl it."
+            }
+            seeds.append(newSeed)
+            seed = newSeed
+        }
+        guard let seed else { return "Could not start a crawl." }
+        var runSettings = settings.normalized()
+        runSettings.refreshExisting = true
+        startCrawl(with: [seed], emptyMessage: "", override: runSettings)
+        return "Crawl started for \(seed.displayName) with Re-fetch on. Follow it on the Crawl tab."
     }
 
     // MARK: - Seeds
@@ -212,19 +274,20 @@ final class AppModel: ObservableObject {
         startCrawl(with: seeds, emptyMessage: "No seeds yet. Add seeds in the Seeds tab, then press Start crawl.")
     }
 
-    private func startCrawl(with seedsToCrawl: [Seed], emptyMessage: String) {
+    private func startCrawl(with seedsToCrawl: [Seed], emptyMessage: String, override: CrawlSettings? = nil) {
         guard !isCrawling else { return }
         guard !seedsToCrawl.isEmpty else {
             lastSummary = emptyMessage
             return
         }
+        let runSettings = (override ?? settings).normalized()
         log = []
         statuses = []
-        progress = CrawlProgress(cap: settings.normalized().pageCap)
+        progress = CrawlProgress(cap: runSettings.pageCap)
         lastSummary = "Crawl is starting…"
         isCrawling = true
 
-        let newEngine = CrawlEngine(settings: settings, seeds: seedsToCrawl, store: store, backgroundSession: true, label: "main")
+        let newEngine = CrawlEngine(settings: runSettings, seeds: seedsToCrawl, store: store, backgroundSession: true, label: "main")
         engine = newEngine
         newEngine.onLog = { [weak self] entry in self?.receive(entry) }
         newEngine.onProgress = { [weak self] statuses, progress in self?.receive(statuses: statuses, progress: progress) }
@@ -251,7 +314,7 @@ final class AppModel: ObservableObject {
     private func crawlFinished(_ summary: String) {
         isCrawling = false
         lastSummary = summary
-        indexCount = store.pageCount()
+        refreshIndexCount()
         engine = nil
     }
 

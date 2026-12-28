@@ -40,6 +40,43 @@ public enum SearchQuery {
     }
 }
 
+/// One site in the local index: its name, how many pages it has and when its
+/// newest page was fetched.
+public struct SiteIndexSummary: Identifiable, Hashable, Sendable {
+    public var site: String
+    public var pageCount: Int
+    public var lastFetchedAt: Date
+
+    public var id: String { site }
+
+    public init(site: String, pageCount: Int, lastFetchedAt: Date) {
+        self.site = site
+        self.pageCount = pageCount
+        self.lastFetchedAt = lastFetchedAt
+    }
+}
+
+/// One page of a site in the index, without its text.
+public struct IndexedPageSummary: Identifiable, Hashable, Sendable {
+    public var id: Int64
+    public var url: String
+    public var site: String
+    public var title: String
+    public var fetchedAt: Date
+
+    public init(id: Int64, url: String, site: String, title: String, fetchedAt: Date) {
+        self.id = id
+        self.url = url
+        self.site = site
+        self.title = title
+        self.fetchedAt = fetchedAt
+    }
+
+    public var displayTitle: String {
+        title.isEmpty ? url : title
+    }
+}
+
 /// The local search index: SQLite with an FTS5 virtual table that mirrors
 /// the `pages` table through triggers. All calls are serialized.
 public final class IndexStore {
@@ -196,6 +233,21 @@ public final class IndexStore {
         }
     }
 
+    /// Removes every page that belongs to a site. Returns how many pages were removed.
+    @discardableResult
+    public func removeAll(inSite site: String) throws -> Int {
+        try queue.sync {
+            guard let db else { throw IndexError.unavailable }
+            let stmt = try prepare("DELETE FROM pages WHERE site = ?1;", db: db)
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, site)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw IndexError.sqlite(String(cString: sqlite3_errmsg(db)))
+            }
+            return Int(sqlite3_changes(db))
+        }
+    }
+
     /// Removes all pages. The schema stays.
     public func clear() throws {
         try queue.sync {
@@ -216,6 +268,56 @@ public final class IndexStore {
                 return Int(sqlite3_column_int64(stmt, 0))
             }
             return 0
+        }
+    }
+
+    /// Every site in the index, with its page count and the fetch time of its
+    /// newest page. Sites with the most pages come first, then by name.
+    public func siteSummaries() -> [SiteIndexSummary] {
+        queue.sync {
+            guard let db else { return [] }
+            guard let stmt = try? prepare("""
+            SELECT site, COUNT(*), MAX(fetched_at)
+            FROM pages
+            GROUP BY site
+            ORDER BY COUNT(*) DESC, site COLLATE NOCASE ASC;
+            """, db: db) else { return [] }
+            defer { sqlite3_finalize(stmt) }
+            var out: [SiteIndexSummary] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                out.append(SiteIndexSummary(
+                    site: columnText(stmt, 0),
+                    pageCount: Int(sqlite3_column_int64(stmt, 1)),
+                    lastFetchedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))
+                ))
+            }
+            return out
+        }
+    }
+
+    /// All pages of one site, sorted by URL. Page text is not loaded.
+    public func pages(inSite site: String) -> [IndexedPageSummary] {
+        queue.sync {
+            guard let db else { return [] }
+            guard let stmt = try? prepare("""
+            SELECT id, url, site, title, fetched_at
+            FROM pages
+            WHERE site = ?1
+            ORDER BY url COLLATE NOCASE ASC;
+            """, db: db) else { return [] }
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, site)
+            var out: [IndexedPageSummary] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                out.append(IndexedPageSummary(
+                    id: sqlite3_column_int64(stmt, 0),
+                    url: columnText(stmt, 1),
+                    site: columnText(stmt, 2),
+                    title: columnText(stmt, 3),
+                    fetchedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
+                ))
+            }
+            return out
         }
     }
 

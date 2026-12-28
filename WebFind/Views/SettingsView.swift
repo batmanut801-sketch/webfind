@@ -205,6 +205,12 @@ struct SettingsView: View {
             LabeledContent("Pages indexed") {
                 Text("\(model.indexCount)")
             }
+            NavigationLink {
+                IndexedSitesView()
+            } label: {
+                LabeledContent("Indexed pages by site", value: "\(model.indexedSites.count)")
+            }
+            .disabled(model.indexCount == 0)
             Button("Clear local index", role: .destructive) {
                 model.clearIndex()
             }
@@ -212,7 +218,7 @@ struct SettingsView: View {
         } header: {
             Text("Local index")
         } footer: {
-            Text("The index is one SQLite file with an FTS5 table in the app's Application Support folder. It works offline. Clearing it does not remove your seeds or settings.")
+            Text("The index is one SQLite file with an FTS5 table in the app's Application Support folder. It works offline. “Indexed pages by site” lists every site and its pages, where you can delete one page or a whole site, or crawl the site again. Clearing the index does not remove your seeds or settings.")
         }
     }
 }
