@@ -1,0 +1,30 @@
+name: Fix README tag links
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update files
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          p = Path('README.md')
+          s = p.read_text()
+          s2 = re.sub(r"publish the GitHub release \*\*`ipa-8`\*\* with the asset \*\*`WebFind\.ipa`\*\*\. \(Releases .*?stay online for the older versions\.\)", "publish the GitHub release **`1.6.0`** with the asset **`WebFind.ipa`**.", s, flags=re.S)
+          assert s2 != s
+          s2 = s2.replace("[`ipa-8`](../../releases/tag/ipa-8)", "[`1.6.0`](../../releases/tag/1.6.0)")
+          assert 'ipa-' not in s2
+          p.write_text(s2)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Fix README tag links [skip ci]"
+            git push
+          fi
