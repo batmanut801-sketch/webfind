@@ -39,8 +39,8 @@ Each typed word is cleaned to letters and numbers and turned into an FTS5 prefix
 ### Crawler
 
 1. Each seed is prepared first: WebFind fetches `robots.txt` and `sitemap.xml` (a sitemap index reads up to 3 child sitemaps). Every request uses the next user agent and goes through DoH first.
-2. The homepage (depth 0) and same-site sitemap URLs (depth 1) go into the seed's queue.
-3. Pages are scheduled round-robin across seeds, at most 3 downloads at a time and never more than the page cap. Each scheduled page waits for the configured delay.
+2. The homepage (depth 0) and same-site sitemap URLs (depth 1) go into the seed's queue. Sitemap links that are already in the index are skipped before queuing (unless Re-fetch is on), so the 100 queued links go to new pages.
+3. Pages are scheduled round-robin across seeds, at most 3 downloads at a time and never more than the page cap. Each seed gets a fair share of the page cap at first (for example 4 pages each with 50 seeds and a cap of 200), so a few sites do not take all the pages. When a seed has no links left or finishes early, its unused pages go to the other seeds. Each scheduled page waits for the configured delay.
 4. For each downloaded page: check the HTTP status, skip non-HTML (by `Content-Type`) and files larger than 3 MB, reject off-site redirects, read the HTML (script, style, noscript, and similar content is removed), then store it with an upsert.
 5. If the page depth is below the maximum, same-site links are added to the queue. Links without `http`/`https`, links with fragment-only or `mailto:`/`javascript:` targets, file links (`.pdf`, `.jpg`, `.mp4`, `.zip`, ...), tracking query parameters (`utm_*`, `fbclid`, `gclid`, ...), other sites, and domains on the blocked list (or not on the allowed list) are removed.
 6. `robots.txt` is applied for the user agent of each request. Crawler user agents use their own group (`Googlebot`, `bingbot`, `WebFindBot`); browser-like user agents use the `*` group.
@@ -127,10 +127,10 @@ project.yml              XcodeGen project definition
 
 - **Workflow**: `Build unsigned iOS IPA` in `.github/workflows/build-ipa.yml`. It runs on every push to `main` and on manual dispatch.
 - **Runner**: `macos-15` (free for public repositories).
-- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, draw the app icon with `swift scripts/MakeIcon.swift` into `WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` and turn it into a PNG without alpha with `sips`, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa` (with the compiled icon files), verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-6`** with the asset **`WebFind.ipa`**. (Releases [`ipa-1`](../../releases/tag/ipa-1), [`ipa-2`](../../releases/tag/ipa-2), [`ipa-3`](../../releases/tag/ipa-3), [`ipa-4`](../../releases/tag/ipa-4) and [`ipa-5`](../../releases/tag/ipa-5) stay online for the older versions.)
+- **Steps**: run the `WebFindCore` unit tests with `swift test`, install XcodeGen, draw the app icon with `swift scripts/MakeIcon.swift` into `WebFind/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` and turn it into a PNG without alpha with `sips`, generate `WebFind.xcodeproj`, build for `iphoneos` with code signing turned off (`CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, empty identity and team), package `Payload/WebFind.app` into `WebFind.ipa` (with the compiled icon files), verify that it is unsigned and arm64, upload it as a workflow artifact, and publish the GitHub release **`ipa-7`** with the asset **`WebFind.ipa`**. (Releases [`ipa-1`](../../releases/tag/ipa-1), [`ipa-2`](../../releases/tag/ipa-2), [`ipa-3`](../../releases/tag/ipa-3), [`ipa-4`](../../releases/tag/ipa-4), [`ipa-5`](../../releases/tag/ipa-5) and [`ipa-6`](../../releases/tag/ipa-6) stay online for the older versions.)
 - **Unsigned check**: the IPA must contain `Payload/WebFind.app/WebFind` for `arm64` only, the app icon files (`AppIcon60x60@2x.png`), no `_CodeSignature` folder, no `embedded.mobileprovision`, and `codesign -dv` must report that the app is not signed.
-- **Install**: download `WebFind.ipa` from release [`ipa-6`](../../releases/tag/ipa-6), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
-- **Bundle ID**: `com.frankcontreras.webfind`. Version 1.4.0 (build 6).
+- **Install**: download `WebFind.ipa` from release [`ipa-7`](../../releases/tag/ipa-7), sign it on the iPhone with LCSign, and install it. The app targets iOS 17 or newer and was made for iOS 26.
+- **Bundle ID**: `com.frankcontreras.webfind`. Version 1.5.0 (build 7).
 - **Build locally** (macOS with Xcode 16 or newer):
 
 ```sh
@@ -148,7 +148,7 @@ xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
 
 ## Tests
 
-`swift test --package-path WebFindCore` runs 78 tests on the macOS runner:
+`swift test --package-path WebFindCore` runs 80 tests on the macOS runner:
 
 - `HTMLTextExtractorTests`: title, meta description, visible text, script/style removal, entities, links, base tag, malformed HTML, charset decoding.
 - `LinkFilterTests`: URL cleanup, tracking parameters, non-HTML files, same-site subdomains, allowed/blocked lists.
@@ -157,6 +157,7 @@ xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
 - `SitemapAndSeedTests`, `UserAgentsTests`: sitemap and sitemap index parsing, seed normalization and `.txt` import, 50 unique starter seeds, presets, rotation, settings cleaning and JSON round trip, page cap kept without an upper limit (5000 and 1,000,000 stay as typed, floor 1), candidate limit clamped to 1 to 2000, old saved settings without the candidate limit still decode, old AdGuard `/dns-query` endpoints move to `/resolve` while other custom endpoints stay as typed, and custom domain endings are cleaned (leading dots removed, built-ins and duplicates dropped).
 - `IndexStoreTests`: an end-to-end dry run of the FTS index with fake pages (single word, prefix, two words, snippets, special characters, upsert refresh, 200 result cap, remove, clear), reopening the database, diacritics folding, site summaries (page counts, newest fetch time, order), pages of one site sorted by URL, and removing one page or all pages of a site while the search index stays in sync.
 - `LogExportTests`: the exported crawl log text: header lines and entry count, newest entry first, one line per entry even when a message has line breaks, empty site shown as `-`, and an empty log.
+- `CrawlScheduleTests`: the fair share of the page cap across seeds (200 over 50 seeds gives 4 each, rounded up, never zero, and bad input gives 0).
 - `DomainGuesserTests`, `ParkedPageDetectorTests`: word cleaning, joined/hyphenated/reversed/prefix base names, word pairs, all six TLDs, candidate counts for two to five words, the candidate limit and its 1 to 2000 clamp, custom domain endings (cleaning, invalid entries, the 20-ending cap, list parsing, candidates with `.ai` and `co.uk` after the built-in endings), candidate URLs that normalize to valid seeds, parked and for-sale titles, and real-site titles that must not be flagged.
 
 ## Honest limits
@@ -166,7 +167,8 @@ xcodebuild -project WebFind.xcodeproj -scheme WebFind -configuration Release \
 - Background downloads need the app process to stay alive (suspended is fine). If you force-quit WebFind during a crawl, the remaining queue is not restored.
 - `BGProcessingTask` is best effort. iOS decides when, and if, it runs.
 - A `robots.txt` fetch that fails with a network error is logged, and the crawl continues with all paths allowed for that site.
-- Sitemap indexes read up to 3 child sitemaps per seed, and each seed queues up to 100 same-site sitemap URLs.
+- Sitemap indexes read up to 3 child sitemaps per seed, and each seed queues up to 100 new same-site sitemap URLs. Sitemap links already in the index are skipped (unless Re-fetch is on).
+- The fair share is a starting share, not a hard limit per site. If other seeds have no links left (for example because robots.txt blocks them or the site failed), their pages go to the seeds that still have links.
 - The page cap has no upper limit, but the crawl speed still depends on the delay between requests. A cap of 5000 with a 1 second delay takes well over an hour, and iOS may pause the app when it is in the background.
 - "Guess domains from words" only tests the name patterns listed above. It does not ask a domain registry, and it does not try other word orders or synonyms. A host counts as a real site when its homepage has an HTML title that is not on the parked-page phrase list. A page that builds its title with JavaScript looks empty to WebFind.
 - Custom domain endings are only name endings to try. WebFind does not check whether an ending is a real or active top-level domain. An ending that does not exist simply gives "Not found" from DoH.

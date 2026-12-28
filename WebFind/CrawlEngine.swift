@@ -107,6 +107,8 @@ final class CrawlEngine: NSObject {
         var prepared = false
         var active = 0
         var retryWaiting = 0
+        /// Pages of this site that were started in this crawl (not counting retries).
+        var started = 0
         var indexed = 0
         var skipped = 0
         var failed = 0
@@ -283,7 +285,8 @@ final class CrawlEngine: NSObject {
         preparing = snapshots.count
         emitProgress()
 
-        log(.info, site: "", "Crawl started: \(snapshots.count) seeds, page cap \(settings.pageCap), depth \(maxDepth), delay \(formattedDelay), \(userAgents.settingsDescription).")
+        let share = CrawlSchedule.fairShare(pageCap: settings.pageCap, siteCount: snapshots.count)
+        log(.info, site: "", "Crawl started: \(snapshots.count) seeds, page cap \(settings.pageCap) (fair share \(share) pages per seed), depth \(maxDepth), delay \(formattedDelay), \(userAgents.settingsDescription).")
 
         Task { [weak self] in
             guard let self else { return }
@@ -416,6 +419,7 @@ final class CrawlEngine: NSObject {
         seen.insert(homeURL.absoluteString)
 
         var sitemapAdded = 0
+        var sitemapIndexed = 0
         for loc in sitemapLocs {
             if sitemapAdded >= 100 { break }
             guard let url = LinkFilter.canonicalize(loc, baseURL: nil) else { continue }
@@ -423,8 +427,17 @@ final class CrawlEngine: NSObject {
             let key = url.absoluteString
             if seen.contains(key) { continue }
             seen.insert(key)
+            // A link that is already in the index is not queued again, unless
+            // Re-fetch is on. This keeps the 100 queued links on new pages.
+            if !refreshExisting && store.contains(url: key) {
+                sitemapIndexed += 1
+                continue
+            }
             outcome.candidates.append(Candidate(url: url, depth: 1))
             sitemapAdded += 1
+        }
+        if sitemapIndexed > 0 {
+            outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "Skipped \(sitemapIndexed) sitemap URLs that are already in the index"))
         }
         if sitemapAdded > 0 {
             outcome.logEntries.append(LogEntry(kind: .info, site: host, message: "Queued \(sitemapAdded) same-site sitemap URLs"))
@@ -511,34 +524,43 @@ final class CrawlEngine: NSObject {
         }
     }
 
-    /// Picks the next candidate in round-robin order across seeds. Applies the
-    /// user agent, robots.txt and the "already indexed" rule. Keeps looking
-    /// until a candidate can be scheduled or every queue is empty.
+    /// Picks the next candidate in round-robin order across seeds. A seed may
+    /// start at most its fair share of pages at first, so a few sites do not
+    /// take the whole page cap. When no seed below its share has a link left,
+    /// the remaining pages go to the other seeds with links in their queue.
+    /// Applies the user agent, robots.txt and the "already indexed" rule.
+    /// Keeps looking until a candidate can be scheduled or every queue is empty.
     private func nextCandidate() -> Picked? {
         guard !sites.isEmpty else { return nil }
         let count = sites.count
+        let share = CrawlSchedule.fairShare(pageCap: progress.cap, siteCount: count)
         while true {
             var sawCandidate = false
-            for offset in 0..<count {
-                let index = (rrIndex + offset) % count
-                let site = sites[index]
-                if site.frontier.isEmpty { continue }
-                sawCandidate = true
-                let candidate = site.frontier.removeFirst()
-                let agent = userAgents.next()
-                if !robotsAllows(site, candidate.url, userAgent: agent) {
-                    site.skipped += 1
-                    progress.skipped += 1
-                    log(.skip, site: site.hostKey, "\(short(candidate.url.absoluteString)) — robots.txt disallows this path for the chosen user agent")
-                    emitProgress()
-                    continue
+            // Pass 1: seeds that are below their fair share. Pass 2: any seed
+            // with links left, so pages freed by finished seeds are used.
+            for respectShare in [true, false] {
+                for offset in 0..<count {
+                    let index = (rrIndex + offset) % count
+                    let site = sites[index]
+                    if site.frontier.isEmpty { continue }
+                    if respectShare && site.started >= share { continue }
+                    sawCandidate = true
+                    let candidate = site.frontier.removeFirst()
+                    let agent = userAgents.next()
+                    if !robotsAllows(site, candidate.url, userAgent: agent) {
+                        site.skipped += 1
+                        progress.skipped += 1
+                        log(.skip, site: site.hostKey, "\(short(candidate.url.absoluteString)) — robots.txt disallows this path for the chosen user agent")
+                        emitProgress()
+                        continue
+                    }
+                    if !refreshExisting && store.contains(url: candidate.url.absoluteString) {
+                        log(.skip, site: site.hostKey, "Already indexed: \(short(candidate.url.absoluteString))")
+                        continue
+                    }
+                    rrIndex = (index + 1) % count
+                    return Picked(siteIndex: index, candidate: candidate, userAgent: agent)
                 }
-                if !refreshExisting && store.contains(url: candidate.url.absoluteString) {
-                    log(.skip, site: site.hostKey, "Already indexed: \(short(candidate.url.absoluteString))")
-                    continue
-                }
-                rrIndex = (index + 1) % count
-                return Picked(siteIndex: index, candidate: candidate, userAgent: agent)
             }
             // One full pass removed and rejected at least one link but found
             // nothing to schedule: try again with the remaining links.
@@ -617,6 +639,7 @@ final class CrawlEngine: NSObject {
         taskInfos[task.taskIdentifier] = TaskInfo(seedIndex: siteIndex, depth: candidate.depth, url: candidate.url, tempFile: nil, userAgent: userAgent, retries: candidate.retries)
         if countAsNew {
             progress.started += 1
+            site.started += 1
         }
         progress.active += 1
         site.active += 1
