@@ -994,13 +994,13 @@ extension CrawlEngine: URLSessionDownloadDelegate {
 
 private extension CrawlEngine {
     /// The frontier limit. The page cap has no upper limit, so guard the doubling.
-    func frontierLimit(for cap: Int) -> Int {
+    private func frontierLimit(for cap: Int) -> Int {
         let doubledCap = cap > Int.max / 2 ? Int.max : cap * 2
         return max(60, doubledCap)
     }
 
     /// Adds same-site page links to the queue, up to 80 per page.
-    func addPageLinks(_ links: [URL], site: CrawlEngine.SiteState, depth: Int) {
+    private func addPageLinks(_ links: [URL], site: CrawlEngine.SiteState, depth: Int) {
         let limit = frontierLimit(for: progress.cap)
         var added = 0
         for link in links {
@@ -1016,7 +1016,7 @@ private extension CrawlEngine {
 
     /// Queues up to 6 same-site script files found on a page. A script is
     /// read for links; it is not stored in the index.
-    func enqueueScripts(from rawScripts: [String], site: CrawlEngine.SiteState, baseURL: URL, depth: Int) {
+    private func enqueueScripts(from rawScripts: [String], site: CrawlEngine.SiteState, baseURL: URL, depth: Int) {
         let limit = frontierLimit(for: progress.cap)
         var added = 0
         for raw in rawScripts {
@@ -1035,7 +1035,7 @@ private extension CrawlEngine {
 
     /// Reads a downloaded script or source map and queues new same-site page
     /// links from it. Scripts are not indexed.
-    func handleScriptDownload(info: TaskInfo, site: SiteState, http: HTTPURLResponse, mime: String, tempFile: URL?, task: URLSessionTask, urlText: String) {
+    private func handleScriptDownload(info: TaskInfo, site: SiteState, http: HTTPURLResponse, mime: String, tempFile: URL?, task: URLSessionTask, urlText: String) {
         guard let tempFile, let data = try? Data(contentsOf: tempFile) else {
             site.failed += 1
             progress.failed += 1
